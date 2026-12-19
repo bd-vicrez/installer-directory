@@ -1,4 +1,5 @@
 import unittest,uuid
+from unittest.mock import patch
 from psycopg2.extras import Json
 import test_database
 from test_database import make_agent,seed
@@ -7,6 +8,60 @@ import claims
 
 class ClaimDatabaseTest(unittest.TestCase):
  setUp=test_database.DatabaseTest.setUp
+ def owner_fixture(self,x):
+  a,e=seed()
+  x.cfg.update(max_applications_per_run=10,max_ai_reviews_per_day=10)
+  x.report['claims']=[]
+  shop=x.commit_application(a,fingerprint(a),e,app_decide(a,e,[]))['installer_id']
+  grant=str(uuid.uuid4())
+  x.query("INSERT INTO directory_owner_grants(id,installer_id,email,name,evidence_kind,evidence_id,actor,note) VALUES(%s,%s,%s,'QA owner','claim','qa','QA','QA')",(grant,shop,a['email']))
+  def insert_claim(version='claim-v1',owner=None,status='pending'):
+   cid=str(uuid.uuid4())
+   x.query("INSERT INTO directory_claims(id,request_id,payload_hash,installer_id,name,email,relationship,correction,consent_version,owner_grant_id,status) VALUES(%s,%s,'qa',%s,'QA owner',%s,'owner','Correct listing',%s,%s,%s)",(cid,cid,shop,a['email'],version,owner,status))
+   return cid
+  return insert_claim,grant,e
+ def assert_no_proof_work(self,x):
+  self.assertFalse(x.query('SELECT 1 FROM directory_claim_verifications'))
+  self.assertFalse(x.query("SELECT 1 FROM directory_notifications WHERE kind='claim' AND outcome<>'received'"))
+  self.assertFalse(x.query("SELECT 1 FROM directory_claims WHERE reviewer<>'' OR reviewed_at IS NOT NULL"))
+  self.assertFalse(x.query("SELECT 1 FROM directory_automation_cases WHERE kind='claim'"))
+  self.assertFalse(x.query("SELECT 1 FROM directory_action_assignments WHERE kind='claim'"))
+ def test_worker_skips_owner_edits_before_research_or_attempt_budget(self):
+  x=make_agent()
+  try:
+   insert,grant,_=self.owner_fixture(x)
+   insert('owner-profile-v1',grant)
+   insert('owner-profile-v1')
+   insert('claim-v1',grant,'needs_information')
+   with patch('claims.gather') as gather:
+    claims.run(x)
+    gather.assert_not_called()
+   self.assertFalse(x.query("SELECT 1 FROM directory_automation_attempts WHERE application_id LIKE 'claim:%%'"))
+   self.assertEqual(x.report['claims'],[]);self.assertEqual(x.report['errors'],[])
+   self.assert_no_proof_work(x)
+  finally:x.db.close()
+ def test_worker_rechecks_owner_markers_on_commit_and_on_research_failure(self):
+  x=make_agent()
+  try:
+   insert,grant,e=self.owner_fixture(x)
+   for version,owner in [('owner-profile-v1',None),('claim-v1',grant)]:
+    for fail in (False,True):
+     with self.subTest(version=version,fail=fail):
+      cid=insert()
+      def during_research(app,cfg):
+       x.query('UPDATE directory_claims SET consent_version=%s,owner_grant_id=%s WHERE id=%s',(version,owner,cid))
+       if fail:raise RuntimeError('QA evidence unavailable')
+       return e
+      x.report.update(claims=[],errors=[])
+      with patch('claims.gather',side_effect=during_research) as gather:
+       claims.run(x)
+       gather.assert_called_once()
+      if fail:self.assertEqual(x.report['errors'],[{'claim':'CLM-'+cid[:8].upper(),'error':'RuntimeError'}])
+      else:
+       self.assertEqual(x.report['errors'],[])
+       self.assertEqual(x.report['claims'][0]['result'],'changed_or_human_owned')
+      self.assert_no_proof_work(x)
+  finally:x.db.close()
  def test_worker_queues_one_proof_without_grant_or_duplicate_review_email(self):
   a,e=seed();x=make_agent()
   try:

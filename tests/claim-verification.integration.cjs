@@ -98,8 +98,14 @@ test("real SQL: expiry, changed recipient/shop, pause, staff takeover, and confl
     "claim-conflict",
     "owner-conflict",
     "revoked",
+    "owner-proposal",
   ]) {
     const x = await seed();
+    if (mode === "owner-proposal")
+      await pool.query(
+        "UPDATE directory_claims SET consent_version='owner-profile-v1' WHERE id=$1",
+        [x.claim],
+      );
     if (mode === "expired")
       await pool.query(
         "UPDATE directory_claim_verifications SET expires_at=NOW()-INTERVAL '1 second' WHERE id=$1",

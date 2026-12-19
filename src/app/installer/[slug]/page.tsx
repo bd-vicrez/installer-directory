@@ -23,6 +23,7 @@ import Breadcrumbs from "@/components/Breadcrumbs";
 import CtaBanner from "@/components/CtaBanner";
 import QuoteButton from "@/components/QuoteButton";
 import { canReceiveQuote, publicContactEmail } from "@/lib/installer-contact";
+import { QUOTE_SUPPORT_EMAIL } from "@/lib/quote-contact";
 // Contact permissions must be read from current records on every request.
 export const dynamic = "force-dynamic";
 import ShareButtons from "@/components/ShareButtons";
@@ -113,6 +114,7 @@ export default async function InstallerPage({
 
   const quoteNote = getProfileQuoteNote(installer);
   const profileGuide = getProfileGuide(installer);
+  const claimHref = "/claim?shop=" + encodeURIComponent(installer.id);
   const correctionSubject = encodeURIComponent(
     `Directory correction: ${installer.business_name} (${params.slug})`,
   );
@@ -140,12 +142,15 @@ export default async function InstallerPage({
 
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
           <Breadcrumbs items={breadcrumbItems} />
-          <p className="text-sm mb-4">
-            <a
-              className="underline"
-              href={"/claim?shop=" + encodeURIComponent(installer.id)}
-            >
-              Claim or update this listing
+          <p className="text-sm mb-4 flex flex-wrap items-center gap-x-4 gap-y-2">
+            <span>
+              Own this shop?{" "}
+              <a className="underline" href={claimHref}>
+                Claim or update this listing
+              </a>
+            </span>
+            <a className="underline" href="/owner">
+              Approved owner sign-in
             </a>
           </p>
 
@@ -456,15 +461,25 @@ export default async function InstallerPage({
                   Own this shop or spot an error?
                 </h2>
                 <p className="text-gray-300 mb-3">
-                  For corrections or removal, include this profile&apos;s URL,
-                  the information to change and your relationship to the
-                  business. Do not send passwords or payment information.
+                  <a className="underline" href={claimHref}>
+                    Request access to this listing
+                  </a>{" "}
+                  and tell us what changed. Already approved?{" "}
+                  <a className="underline" href="/owner">
+                    Sign in to submit corrections
+                  </a>{" "}
+                  for review.
+                </p>
+                <p className="text-gray-300 mb-3">
+                  For help, error reports or removal requests, include this
+                  profile&apos;s URL, the change needed and your relationship
+                  to the business. Do not send passwords or payment information.
                 </p>
                 <a
-                  href={`mailto:support@vicrez.com?subject=${correctionSubject}`}
-                  className="text-vicrez-red hover:underline"
+                  href={`mailto:${QUOTE_SUPPORT_EMAIL}?subject=${correctionSubject}`}
+                  className="text-vicrez-red underline break-words"
                 >
-                  Contact Vicrez about this listing
+                  Email {QUOTE_SUPPORT_EMAIL}
                 </a>
                 <p className="mt-2">
                   <a

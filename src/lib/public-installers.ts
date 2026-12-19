@@ -52,6 +52,10 @@ export type PublicInstaller = Pick<
 export function toPublicInstaller(row: Record<string, any>): PublicInstaller {
   const result: Record<string, any> = {};
   for (const key of PUBLIC_INSTALLER_FIELDS) result[key] = row[key] ?? null;
+  // A verified street pin does not verify that the previous Places link has moved.
+  if (row.owner_move || !usableShopLocation(row)) result.google_place_id = null;
+  result.phone = row.phone || row.google_phone || null;
+  result.website = row.website || row.google_website || null;
   return {
     ...result,
     tier:

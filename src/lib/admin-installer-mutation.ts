@@ -16,6 +16,44 @@ const allowed = [
   "source",
   "status",
 ];
+const addressFields = ["street_address", "city", "state", "zip_code"];
+
+export class InstallerEditConflict extends InputError {
+  constructor(public current: Record<string, unknown>) {
+    super(
+      "This listing changed while you were editing. Nothing was saved. Compare the current values below, then close and reopen the listing to review your changes.",
+      409,
+    );
+  }
+}
+
+// Inspect actual values after locking the row. Timestamps may be rounded in
+// transit or unchanged by an importer. A move is a single change, including
+// its pin, even if the editor only touched one part of the address.
+function checkOriginal(
+  row: Record<string, any>,
+  original: Record<string, unknown>,
+  changes: Record<string, any>,
+) {
+  const fields = new Set(["status", "business_name", ...Object.keys(changes)]);
+  if (addressFields.some((field) => fields.has(field))) {
+    for (const field of [...addressFields, "lat", "lng"]) fields.add(field);
+  }
+  if (
+    !original ||
+    String(row.id) !== original.id ||
+    [...fields].some((field) => !Object.hasOwn(original, field))
+  )
+    throw new InputError("Reload this listing before editing it.", 409);
+  const conflicts = [...fields].filter(
+    (field) => JSON.stringify(row[field]) !== JSON.stringify(original[field]),
+  );
+  if (conflicts.length)
+    throw new InstallerEditConflict(
+      Object.fromEntries(conflicts.map((field) => [field, row[field]])),
+    );
+}
+
 export function installerUpdates(body: Record<string, any>) {
   const changes: Record<string, any> = {};
   for (const k of allowed) {
@@ -63,6 +101,7 @@ export async function mutateInstallers(
   body: Record<string, any>,
   create = false,
   actor = process.env.ADMIN_USERNAME || "admin",
+  edit?: { original: Record<string, unknown> },
 ) {
   if (
     !create &&
@@ -86,6 +125,7 @@ export async function mutateInstallers(
         ).rows;
     if (!create && before.length !== new Set(ids).size)
       throw new InputError("Listing not found.", 404);
+    if (edit) checkOriginal(before[0], edit.original, changes);
     let rows: any[];
     if (create) {
       if (!changes.business_name || !changes.city || !changes.state)
@@ -113,7 +153,7 @@ export async function mutateInstallers(
         values = Object.values(changes);
       const fields = keys.map((k, i) => k + "=$" + (i + 1));
       const addressChanged = before.some((row) =>
-        ["street_address", "city", "state", "zip_code"].some(
+        addressFields.some(
           (k) => changes[k] !== undefined && changes[k] !== row[k],
         ),
       );

@@ -43,8 +43,14 @@ export async function GET(request: NextRequest) {
     ).rows;
     const requests = (
       await pool.query(
-        "SELECT id,status,details,correction,public_message,submitted_at FROM directory_claims WHERE installer_id=$1 AND owner_grant_id=$2 ORDER BY submitted_at DESC LIMIT 20",
+        "SELECT id,status,consent_version,correction,public_message,submitted_at FROM directory_claims WHERE installer_id=$1 AND owner_grant_id=$2 ORDER BY submitted_at DESC LIMIT 20",
         [owner.installer_id, owner.id],
+      )
+    ).rows;
+    const corrections = (
+      await pool.query(
+        "SELECT id,reference,status,changes,created_at,public_message FROM directory_listing_corrections WHERE installer_id=$1 AND grant_id=$2 AND grant_version=$3 ORDER BY created_at DESC LIMIT 20",
+        [owner.installer_id, owner.id, owner.version],
       )
     ).rows;
     return NextResponse.json(
@@ -63,6 +69,7 @@ export async function GET(request: NextRequest) {
         photos,
         quote_setup: await ownerSetupStatus(pool, shop, owner),
         requests,
+        corrections,
       },
       { headers: OWNER_HEADERS },
     );
@@ -191,7 +198,7 @@ export async function POST(request: NextRequest) {
     }
     const pending = (
       await client.query(
-        "SELECT id FROM directory_claims WHERE installer_id=$1 AND owner_grant_id IS NOT NULL AND status IN ('pending','needs_information','verified') LIMIT 1",
+        "SELECT id FROM directory_claims WHERE installer_id=$1 AND owner_grant_id IS NOT NULL AND consent_version='owner-profile-v1' AND status IN ('pending','needs_information','verified') LIMIT 1",
         [owner.installer_id],
       )
     ).rows[0];

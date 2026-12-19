@@ -41,12 +41,18 @@ SELECT="""SELECT c.*,directory_shop_identity(i) AS shop_snapshot,
    AND other.status IN ('pending','needs_information','verified') AND lower(other.email)<>lower(c.email)) AS ownership_conflict
  FROM directory_claims c JOIN installers i ON i.id=c.installer_id"""
 
+# The owner portal also uses directory_claims for edits awaiting publication.
+# Exclude either owner marker before research and recheck under the row lock
+# in both success and retry paths, even if ownership changed during research.
+PROOF_CANDIDATE="c.owner_grant_id IS NULL AND c.consent_version <> 'owner-profile-v1'"
+LOCK_CLAIM=SELECT+' WHERE c.id=%s AND '+PROOF_CANDIDATE+' FOR UPDATE OF c,i'
+
 def commit(agent,c,ev,d):
  key='claim:'+c['id'];fp=fingerprint(c)
  with agent.db:
   with agent.db.cursor(cursor_factory=RealDictCursor) as q:
    q.execute('SELECT pg_advisory_xact_lock(19313,hashtext(%s))',(key,))
-   q.execute(SELECT+' WHERE c.id=%s FOR UPDATE OF c,i',(c['id'],));fresh=q.fetchone()
+   q.execute(LOCK_CLAIM,(c['id'],));fresh=q.fetchone()
    q.execute('SELECT * FROM directory_action_assignments WHERE task_key=%s FOR UPDATE',(key,));assignment=q.fetchone()
    q.execute('SELECT * FROM directory_automation_cases WHERE task_key=%s FOR UPDATE',(key,));case=q.fetchone()
    if not fresh or fresh['status'] not in ('pending','needs_information') or fingerprint(fresh)!=fp or (fresh['reviewer'] and fresh['reviewer']!=ACTOR) or (assignment and assignment['actor']!=ACTOR) or (case and case['paused']):return 'changed_or_human_owned'
@@ -87,9 +93,9 @@ def commit(agent,c,ev,d):
    return d['state']
 
 def run(agent):
- rows=agent.query(SELECT+""" LEFT JOIN directory_automation_cases a ON a.task_key='claim:'||c.id
+ rows=agent.query(SELECT+f""" LEFT JOIN directory_automation_cases a ON a.task_key='claim:'||c.id
   LEFT JOIN directory_action_assignments x ON x.task_key='claim:'||c.id
-  WHERE c.status IN ('pending','needs_information') AND (c.reviewer='' OR c.reviewer=%s)
+  WHERE {PROOF_CANDIDATE} AND c.status IN ('pending','needs_information') AND (c.reviewer='' OR c.reviewer=%s)
    AND (x.actor IS NULL OR x.actor=%s) AND NOT COALESCE(a.paused,false)
   ORDER BY (a.task_key IS NULL) DESC,a.updated_at NULLS FIRST,c.submitted_at LIMIT 500""",(ACTOR,ACTOR))
  used=agent.query("SELECT count(*) n FROM directory_automation_attempts WHERE created_at>=date_trunc('day',NOW())")[0]['n'];attempted=0
@@ -114,7 +120,7 @@ def run(agent):
     with agent.db:
      with agent.db.cursor(cursor_factory=RealDictCursor) as q:
       key='claim:'+c['id'];q.execute('SELECT pg_advisory_xact_lock(19313,hashtext(%s))',(key,))
-      q.execute(SELECT+' WHERE c.id=%s FOR UPDATE OF c,i',(c['id'],));fresh=q.fetchone()
+      q.execute(LOCK_CLAIM,(c['id'],));fresh=q.fetchone()
       q.execute('SELECT actor FROM directory_action_assignments WHERE task_key=%s',(key,));assignment=q.fetchone()
       q.execute('SELECT paused FROM directory_automation_cases WHERE task_key=%s FOR UPDATE',(key,));case=q.fetchone()
       if fresh and fresh['status'] in ('pending','needs_information') and fingerprint(fresh)==fp and (not fresh['reviewer'] or fresh['reviewer']==ACTOR) and (not assignment or assignment['actor']==ACTOR) and (not case or not case['paused']):

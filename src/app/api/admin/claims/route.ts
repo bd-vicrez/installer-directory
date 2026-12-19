@@ -6,7 +6,9 @@ import {
   InputError,
   readSmallJson,
   textField,
+  ownerDetails,
   projectExamples,
+  serviceFields,
 } from "@/lib/onboarding";
 import { photoIds, validatePhotos } from "@/lib/shop-photos";
 import { refreshContactPages } from "@/lib/contact-refresh";
@@ -82,11 +84,18 @@ export async function PATCH(request: NextRequest) {
       )
     ).rows[0];
     if (!claim) throw new InputError("Claim not found.", 404);
+    const ownerProposal = claim.consent_version === "owner-profile-v1";
+    // Regranting access reuses the grant ID. Compare timestamps in Postgres
+    // so a proposal from before revocation cannot use the replacement grant.
     const ownerVerified = claim.owner_grant_id
       ? !!(
           await client.query(
-            "SELECT id FROM directory_owner_grants WHERE id=$1 AND installer_id=$2 AND email=$3 AND active FOR SHARE",
-            [claim.owner_grant_id, claim.installer_id, claim.email],
+            `SELECT id FROM directory_owner_grants
+             WHERE id=$1 AND installer_id=$2 AND email=$3 AND active
+               AND ($4::text IS NULL OR updated_at <=
+                 (SELECT submitted_at FROM directory_claims WHERE id=$4))
+             FOR SHARE`,
+            [claim.owner_grant_id, claim.installer_id, claim.email, ownerProposal ? id : null],
           )
         ).rows[0]
       : false;
@@ -115,38 +124,65 @@ export async function PATCH(request: NextRequest) {
             )
           ).rows[0]
         : null;
+    let publishedDetails: Record<string, unknown> | null = null;
     if (b.publish_details === true) {
       if (status !== "resolved" || b.confirm_publish !== true)
         throw new InputError(
           "Resolve ownership and confirm the exact submitted details for publication.",
         );
-      if (claim.details.photo_ids !== undefined)
-        await validatePhotos(
-          client,
-          claim.installer_id,
-          photoIds(claim.details.photo_ids),
+      if (ownerProposal && !ownerVerified)
+        throw new InputError(
+          "Owner access changed. Ask the current owner to submit a fresh proposal.",
+          409,
         );
-      const projects = projectExamples(claim.details.projects) || [];
+      if (!priorListing) throw new InputError("Listing not found.", 404);
+      // The claim also contains private correspondence and supporting evidence.
+      // Rebuild both sides from public fields, including nested project fields.
+      const prior = priorListing.owner_details_confirmed_at
+        ? priorListing.owner_details || {}
+        : {};
+      const proposed = claim.details;
+      const fields = Object.entries(ownerDetails(proposed)).filter(
+        ([key, value]) => value || (ownerProposal && Object.hasOwn(proposed, key)),
+      );
+      publishedDetails = {
+        ...ownerDetails(prior),
+        ...Object.fromEntries(fields),
+      };
+      if (prior.vehicle_brands)
+        publishedDetails.vehicle_brands = textField(
+          prior.vehicle_brands, "vehicle brands", 0, 500,
+        );
+      const ids = photoIds(
+        ownerProposal && proposed.photo_ids !== undefined
+          ? proposed.photo_ids
+          : prior.photo_ids ?? [],
+      );
+      const replacingProjects = ownerProposal && proposed.projects !== undefined;
+      const projects = projectExamples(
+        replacingProjects ? proposed.projects : prior.projects,
+      ) || [];
+      if (ownerProposal) await validatePhotos(client, claim.installer_id, ids);
       if (
-        projects.length &&
-        (b.confirm_projects_reviewed !== true ||
-          !claim.owner_grant_id ||
-          claim.details.projects_confirmed !== true ||
-          projects.some(
-            (p: any) => !(claim.details.photo_ids || []).includes(p.photo_id),
-          ))
+        projects.some((p) => !ids.includes(p.photo_id)) ||
+        (replacingProjects && projects.length &&
+          (b.confirm_projects_reviewed !== true || proposed.projects_confirmed !== true))
       )
         throw new InputError(
           "Review the real completed project details and associated photos before publication.",
         );
+      if (ids.length) publishedDetails.photo_ids = ids;
+      if (projects.length) publishedDetails.projects = projects;
       await client.query(
         "UPDATE installers SET owner_details=$1,owner_details_confirmed_at=NOW(),updated_at=NOW() WHERE id=$2",
-        [JSON.stringify(claim.details), claim.installer_id],
+        [JSON.stringify(publishedDetails), claim.installer_id],
       );
-      if (claim.details.services?.length)
+      // Portal proposals inherit legacy owner_details, including stale services.
+      // Only the ordinary claim form collects new category selections.
+      if (!ownerProposal && proposed.services?.length)
         await client.query(
           "UPDATE installers SET install_capabilities=$1,service_source='Shop-declared; ownership reviewed' WHERE id=$2",
-          [claim.details.services, claim.installer_id],
+          [serviceFields(proposed.services), claim.installer_id],
         );
     }
     await client.query(
@@ -166,7 +202,7 @@ export async function PATCH(request: NextRequest) {
           channel,
           evidence,
           publish_details: b.publish_details === true,
-          details: b.publish_details === true ? claim.details : null,
+          details: publishedDetails,
         }),
       ],
     );

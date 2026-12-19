@@ -27,6 +27,8 @@ export default function InstallerCardStatic({
   const tier = getTier(installer.source);
   const isVerified = tier === "verified";
   const capabilities = parseCapabilities(installer.install_capabilities);
+  const phone = installer.phone || installer.google_phone;
+  const website = installer.website || installer.google_website;
 
   // Prefer Google rating, fall back to parsed internal notes rating
   const googleRating = installer.google_rating;
@@ -164,7 +166,7 @@ export default function InstallerCardStatic({
         </div>
 
         {/* Phone */}
-        {installer.phone && (
+        {phone && (
           <div className="flex items-center gap-2 text-sm">
             <svg
               className="w-4 h-4 text-vicrez-muted flex-shrink-0"
@@ -180,10 +182,10 @@ export default function InstallerCardStatic({
               />
             </svg>
             <a
-              href={`tel:${installer.phone}`}
+              href={`tel:${phone}`}
               className="text-vicrez-red hover:underline"
             >
-              {formatPhone(installer.phone)}
+              {formatPhone(phone)}
             </a>
           </div>
         )}
@@ -242,12 +244,12 @@ export default function InstallerCardStatic({
               Directions
             </a>
           )}
-          {installer.website && (
+          {website && (
             <a
               href={
-                installer.website.startsWith("http")
-                  ? installer.website
-                  : `https://${installer.website}`
+                website.startsWith("http")
+                  ? website
+                  : `https://${website}`
               }
               target="_blank"
               rel="noopener noreferrer"
