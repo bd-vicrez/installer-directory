@@ -59,6 +59,7 @@ export default function OperationsPage() {
                               "backup",
                               "installer-agent",
                               "contact-health",
+                              "candidate-promotion",
                             ].includes(r.name)
                           ? 30 * 3600000
                           : 15 * 60000)

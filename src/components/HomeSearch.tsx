@@ -7,6 +7,8 @@ import dynamic from "next/dynamic";
 
 import { useState, useEffect, useRef, useCallback } from "react";
 import Hero from "./Hero";
+import { useQuoteOptions } from "./useQuoteOptions";
+import { wider } from "@/lib/quote-options";
 import Filters from "./Filters";
 import InstallerCard from "./InstallerCard";
 const ClaimModal = dynamic(() => import("./ClaimModal"));
@@ -63,6 +65,25 @@ export default function HomeSearch({
   const [claim, setClaim] = useState<PublicInstaller | null>(null);
   const [compare, setCompare] = useState<PublicInstaller[]>([]);
   const [removal, setRemoval] = useState<PublicInstaller | null>(null);
+  const options = useQuoteOptions(results?.installers || [], compare);
+  const [changedShop, setChangedShop] = useState("");
+  const onAvailability = useCallback(
+    (id: string, state: Parameters<typeof options.update>[1]) => {
+      if (state === "direct") setChangedShop(id);
+      options.update(id, state);
+    },
+    [options.update],
+  );
+  const onlineOnly = search.inquiry === "1";
+  const shown = (results?.installers || []).filter(
+    (s) => !onlineOnly || options.state(s) === "available",
+  );
+  const checking = results?.installers.some(
+    (s) => options.state(s) === "checking",
+  );
+  const unknown = results?.installers.some(
+    (s) => options.state(s) === "unknown",
+  );
   const pending = useRef<AbortController | null>(null);
   const renderedSearch = useRef<{
     id: string;
@@ -84,6 +105,7 @@ export default function HomeSearch({
       pending.current = controller;
       setSearch(next);
       setError("");
+      setChangedShop("");
       if (offset) setLoadingMore(true);
       else {
         setLoading(true);
@@ -244,7 +266,11 @@ export default function HomeSearch({
           runSearch({ ...search, q, lat: coords?.lat, lng: coords?.lng })
         }
         isLoading={loading}
-        resultCount={results?.total ?? null}
+        resultCount={
+          results && onlineOnly ? shown.length : (results?.total ?? null)
+        }
+        checkingOnline={onlineOnly && !!checking}
+        onlineOnly={onlineOnly}
         locationLabel={results?.location?.label ?? null}
         initialInput={search.q}
         service={search.service}
@@ -307,10 +333,49 @@ export default function HomeSearch({
                 : "Matching shops"}
             </h2>
             <p className="mb-6 text-sm text-gray-700" role="status">
-              {results.total} results · {results.verified} Vicrez records ·{" "}
-              {results.listed} listed
+              {onlineOnly ? (
+                <>
+                  {shown.length} available for online requests among{" "}
+                  {results.installers.length} loaded listings.
+                  {checking && " Checking availability…"}
+                </>
+              ) : (
+                <>
+                  {results.total} results · {results.verified} Vicrez records ·{" "}
+                  {results.listed} listed
+                </>
+              )}
             </p>
-            {!!results.location_unconfirmed && (
+            {changedShop && onlineOnly && (
+              <p role="status" className="mb-3">
+                This shop is no longer available online. Include direct contact
+                shops for its phone or website.
+              </p>
+            )}
+            {unknown && (
+              <p className="mb-3" role="status">
+                Some checks could not finish.{" "}
+                <button className="underline" onClick={options.refresh}>
+                  Retry availability checks
+                </button>
+              </p>
+            )}
+            {onlineOnly && (
+              <button
+                className="underline mb-4"
+                onClick={() => change({ inquiry: "" })}
+              >
+                Include shops you can call or visit
+              </button>
+            )}
+            {onlineOnly && !checking && results.total > 0 && !shown.length && (
+              <p role="status">
+                {results.installers.length < results.total
+                  ? "No confirmed online options in this group. Load more to check additional shops."
+                  : "No online options confirmed here. Include direct contact shops or change the search area."}
+              </p>
+            )}
+            {!onlineOnly && !!results.location_unconfirmed && (
               <p className="text-sm text-gray-600 mb-4">
                 Includes {results.location_unconfirmed} listings with an
                 unconfirmed exact location. Their distance and inclusion within
@@ -328,9 +393,7 @@ export default function HomeSearch({
                 {search.radius < 250 && (
                   <button
                     className="btn-secondary mt-4"
-                    onClick={() =>
-                      change({ radius: Math.min(250, search.radius * 2) })
-                    }
+                    onClick={() => change({ radius: wider(search.radius) })}
                   >
                     Search a wider radius
                   </button>
@@ -338,10 +401,13 @@ export default function HomeSearch({
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {results.installers.map((installer) => (
+                {shown.map((installer) => (
                   <div key={installer.id} className="search-result">
                     <InstallerCard
                       installer={installer}
+                      availability={options.state(installer)}
+                      onAvailability={onAvailability}
+                      retryAvailability={options.refresh}
                       initialService={search.service}
                       onClaimClick={() => setClaim(installer)}
                       onRemovalClick={setRemoval}
@@ -349,6 +415,7 @@ export default function HomeSearch({
                     <label className="flex gap-2 p-3 border rounded-b-lg text-sm">
                       <input
                         type="checkbox"
+                        aria-label={"Compare " + installer.business_name}
                         checked={compare.some((i) => i.id === installer.id)}
                         disabled={
                           compare.length >= 3 &&
@@ -374,12 +441,16 @@ export default function HomeSearch({
               <div className="text-center mt-8">
                 <button
                   className="btn-secondary px-8"
-                  disabled={loadingMore}
+                  disabled={loadingMore || !!checking}
                   onClick={() =>
                     runSearch(search, results.installers.length, false)
                   }
                 >
-                  {loadingMore ? "Loading more…" : "Load More"}
+                  {loadingMore
+                    ? "Loading more…"
+                    : onlineOnly
+                      ? "Check more shops"
+                      : "Load More"}
                 </button>
               </div>
             )}
@@ -389,6 +460,7 @@ export default function HomeSearch({
       {compare.length > 0 && (
         <ShopComparison
           shops={compare}
+          availability={options.state}
           onRemove={(id) =>
             setCompare((items) => items.filter((i) => i.id !== id))
           }

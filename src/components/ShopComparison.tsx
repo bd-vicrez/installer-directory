@@ -2,12 +2,15 @@
 import { discoveryEvent } from "@/lib/discovery-client";
 import { useState } from "react";
 import AccessibleDialog from "./AccessibleDialog";
+import { availabilityLabel, type Availability } from "@/lib/quote-options";
 import type { PublicInstaller } from "@/lib/public-installers";
 export default function ShopComparison({
   shops,
+  availability,
   onRemove,
 }: {
   shops: PublicInstaller[];
+  availability:(shop:PublicInstaller)=>Availability;
   onRemove: (id: string | number) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -94,9 +97,7 @@ export default function ShopComparison({
                                         s.owner_confirmed_at,
                                       ).toLocaleDateString()
                                     : "Not recorded"
-                                  : s.quote_available
-                                    ? "Available; response not guaranteed"
-                                    : "Use the shop’s public contact options"}
+                                  : availabilityLabel(availability(s), !!(s.phone || s.website))}
                     </td>
                   ))}
                 </tr>

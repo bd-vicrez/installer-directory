@@ -64,7 +64,7 @@ class Agent:
   rows=self.query('SELECT * FROM directory_automation_cases WHERE task_key=%s',(key,));return rows[0] if rows else None
  def human_owned(self,key):
   a=self.query('SELECT actor,assigned_to FROM directory_action_assignments WHERE task_key=%s',(key,))
-  return bool(a and a[0]['actor']!=ACTOR)
+  return bool(a and (a[0]['actor']!=ACTOR or a[0]['assigned_to']))
  def save_case(self,q,kind,rid,state,step,due,fp='',ev=None,ticket=None,paused=False):
   key=kind+':'+str(rid)
   q.execute("""INSERT INTO directory_automation_cases(task_key,kind,record_id,owner_name,escalation_owner,state,next_step,next_check_at,fingerprint,evidence,zendesk_ticket_id,paused)
@@ -74,8 +74,8 @@ class Agent:
   key=kind+':'+str(rid);note=(f'Automated owner: {ACTOR}. Staff escalation owner: {self.cfg["owner_name"]} ({self.cfg["owner_email"]}). Next step: '+step)[:1500]
   q.execute('SELECT pg_advisory_xact_lock(19313,hashtext(%s))',(key,))
   q.execute('SELECT * FROM directory_action_assignments WHERE task_key=%s FOR UPDATE',(key,));prior=q.fetchone()
-  if prior and prior['actor']!=ACTOR:return False
-  if prior and prior['note']==note:return True
+  if prior and (prior['actor']!=ACTOR or prior['assigned_to']):return False
+  if prior and prior['note']==note and (kind!='application' or prior['due_at']==due):return True
   q.execute("""INSERT INTO directory_action_assignments(task_key,kind,record_id,due_at,workflow,note,actor) VALUES(%s,%s,%s,%s,%s,%s,%s)
    ON CONFLICT(task_key) DO UPDATE SET due_at=EXCLUDED.due_at,workflow=EXCLUDED.workflow,note=EXCLUDED.note,actor=EXCLUDED.actor,version=directory_action_assignments.version+1,updated_at=NOW()""",(key,kind,str(rid),due,workflow,note,ACTOR))
   q.execute("INSERT INTO directory_review_audit(kind,record_id,actor,action,note,after_data) VALUES('action-task',%s,%s,'automation-assignment',%s,%s)",(key,ACTOR,note,Json({'owner':ACTOR,'escalation_owner':self.cfg['owner_name'],'next_step':step,'due_at':str(due)})))
@@ -84,7 +84,7 @@ class Agent:
   apps=self.query("""SELECT a.* FROM applications a LEFT JOIN directory_automation_cases c ON c.task_key='application:'||a.id
    LEFT JOIN directory_action_assignments x ON x.task_key='application:'||a.id
    WHERE a.status IN ('pending','needs_information') AND (a.reviewer='' OR a.reviewer=%s)
-    AND (x.actor IS NULL OR x.actor=%s) AND NOT COALESCE(c.paused,false)
+    AND (x.actor IS NULL OR x.actor=%s) AND x.assigned_to IS NULL AND NOT COALESCE(c.paused,false)
    ORDER BY (c.task_key IS NULL) DESC,c.updated_at NULLS FIRST,a.submitted_at LIMIT 500""",(ACTOR,ACTOR))
   used=self.query("SELECT count(*) AS n FROM directory_automation_attempts WHERE created_at>=date_trunc('day',NOW())")[0]['n'];reviewed=0
   for a in apps:
@@ -113,7 +113,7 @@ class Agent:
        q.execute('SELECT * FROM applications WHERE id=%s FOR UPDATE',(a['id'],));fresh=q.fetchone()
        q.execute('SELECT * FROM directory_action_assignments WHERE task_key=%s FOR UPDATE',(key,));assigned=q.fetchone()
        q.execute('SELECT * FROM directory_automation_cases WHERE task_key=%s FOR UPDATE',(key,));case=q.fetchone()
-       if not fresh or fingerprint(fresh)!=fp or fresh['status']!=a['status'] or (fresh['reviewer'] and fresh['reviewer']!=ACTOR) or (assigned and assigned['actor']!=ACTOR) or (case and case['paused']):continue
+       if not fresh or fingerprint(fresh)!=fp or fresh['status']!=a['status'] or (fresh['reviewer'] and fresh['reviewer']!=ACTOR) or (assigned and (assigned['actor']!=ACTOR or assigned['assigned_to'])) or (case and case['paused']):continue
        step='Business verification could not finish because an evidence source was unavailable. Retry in one hour; existing application status is preserved.'
        self.save_case(q,'application',a['id'],'retry',step,now()+timedelta(hours=1),fp,{'error':err,'reason':reason})
        self.assign(q,'application',a['id'],step,now()+timedelta(hours=1))
@@ -127,7 +127,7 @@ class Agent:
     q.execute('LOCK TABLE installers IN SHARE ROW EXCLUSIVE MODE')
     d=decide(fresh,ev,duplicate_rows(q,fresh));message=public_decision(d)
     q.execute('SELECT * FROM directory_action_assignments WHERE task_key=%s FOR UPDATE',('application:'+a['id'],));assignment=q.fetchone()
-    if assignment and assignment['actor']!=ACTOR:return 'human_took_ownership'
+    if assignment and (assignment['actor']!=ACTOR or assignment['assigned_to']):return 'human_took_ownership'
     q.execute('SELECT paused FROM directory_automation_cases WHERE task_key=%s FOR UPDATE',('application:'+a['id'],));case=q.fetchone()
     if case and case['paused']:return 'automation_paused'
     q.execute('INSERT INTO directory_automation_reviews(application_id,input_fingerprint,decision,evidence) VALUES(%s,%s,%s,%s) RETURNING id',(a['id'],fp,Json(d),Json(ev)));review_id=str(q.fetchone()['id'])
@@ -146,8 +146,9 @@ class Agent:
      (d['status'],ACTOR,note,message,changed,installer_id,Json(ev['location']) if ev.get('location') else None,d['status'],a['id']))
     q.execute("INSERT INTO directory_review_audit(kind,record_id,actor,action,note,before_data,after_data) VALUES('application',%s,%s,%s,%s,%s,%s)",(a['id'],ACTOR,d['status'],note,Json({'status':fresh['status'],'installer_id':fresh['installer_id']}),Json({'status':d['status'],'installer_id':installer_id,'slug':slug,'evidence_review_id':review_id,'public_message':message})))
     step='Review complete; applicant notification queued through the existing operations worker.' if d['status']!='needs_information' else 'Await the applicant response at b2bsupport@vicrezcom.zendesk.com; recheck public evidence in 24 hours. '+message
-    self.save_case(q,'application',a['id'],d['status'],step,now()+timedelta(hours=24),fp,{'review_id':review_id,'decision':d})
-    if d['status']=='needs_information':self.assign(q,'application',a['id'],step,now()+timedelta(hours=24))
+    due=now()+timedelta(hours=24)
+    self.save_case(q,'application',a['id'],d['status'],step,due,fp,{'review_id':review_id,'decision':d})
+    if d['status']=='needs_information':self.assign(q,'application',a['id'],step,due)
     return {'status':d['status'],'installer_id':installer_id,'slug':slug,'notification_changed':changed}
  def current_requests(self):
   data=self.rfq('requests');rows=data['requests'];index={r['submission_id']:r for r in rows}

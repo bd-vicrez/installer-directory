@@ -6,6 +6,7 @@ import { pilotMissing } from "./pilot";
 export const ACTION_KINDS = [
   "application",
   "claim",
+  "correction",
   "inquiry",
   "pilot",
   "notification",
@@ -94,6 +95,16 @@ export function deriveActions(data: any, now = Date.now()): ActionItem[] {
           : "Ownership or listing correction review",
         "/admin/claims#request-" + encodeURIComponent(row.id),
         addHours(row.submitted_at, 24),
+      );
+  for (const row of data.corrections || [])
+    if (row.status === "pending")
+      add(
+        "correction",
+        row,
+        row.business_name + " · " + row.reference,
+        "Review the owner's proposed listing corrections",
+        "/admin/claims#correction-review",
+        addHours(row.created_at, 24),
       );
   const followups = new Map(
     (data.followups || []).map((r: any) => [String(r.submission_id), r]),
@@ -221,10 +232,19 @@ export function deriveActions(data: any, now = Date.now()): ActionItem[] {
     );
   for (const r of data.runs || []) {
     const age = now - new Date(r.checked_at).getTime();
-    const maxAge = r.name === "backup" ? 36 * 3600000
-      : r.name === 'installer-verification' ? 2 * 3600000 : ["installer-agent", "contact-health"].includes(r.name) ? 30 * 3600000 : 15 * 60000;
-    if (r.ok && age < maxAge)
-      continue;
+    const maxAge =
+      r.name === "backup"
+        ? 36 * 3600000
+        : r.name === "installer-verification"
+          ? 2 * 3600000
+          : [
+                "installer-agent",
+                "contact-health",
+                "candidate-promotion",
+              ].includes(r.name)
+            ? 30 * 3600000
+            : 15 * 60000;
+    if (r.ok && age < maxAge) continue;
     add(
       "operation",
       {
@@ -247,23 +267,58 @@ export function decorateActions(
   items: ActionItem[],
   assignments: any[],
   now = Date.now(),
+  reviewer?: { id: string; display_name: string },
 ) {
   const byKey = new Map(assignments.map((a) => [a.task_key, a]));
   return items
     .map((item) => {
       const a = byKey.get(item.key),
-        due = a?.due_at ? iso(a.due_at) : item.source_due_at;
+        agent = a?.actor === "Vicrez Installer Agent (AI)" && !a.assigned_to,
+        automatic = agent && !a.automation_paused && a.automation_owner,
+        autoDue =
+          automatic &&
+          a.next_check_at &&
+          ["application", "claim"].includes(item.kind),
+        due = autoDue
+          ? iso(a.next_check_at)
+          : a?.due_at
+            ? iso(a.due_at)
+            : item.source_due_at;
+      // Resolve a default at read time. Never seize human work or turn a
+      // recoverable hold into a manual override just by loading the queue.
+      const fallback =
+        reviewer &&
+        !a?.assigned_to &&
+        ((!a && item.kind === "correction") ||
+          (agent && item.kind === "claim" && a.automation_paused))
+          ? reviewer
+          : null;
+      const lane = automatic
+        ? [
+            "awaiting_business_confirmation",
+            "awaiting_information",
+            "needs_information",
+          ].includes(a.automation_state)
+          ? "shop"
+          : "automatic"
+        : !agent && a?.workflow === "waiting"
+          ? "waiting"
+          : "staff";
       return {
         ...item,
-        assigned_to: a?.assigned_to || null,
-        assignee: a?.display_name || null,
+        assigned_to: a?.assigned_to || fallback?.id || null,
+        assignee: a?.display_name || fallback?.display_name || null,
+        default_reviewer: !!fallback,
+        lane,
+        automatic_due: !!autoDue,
+        review_step: agent ? a.next_step : null,
         assignee_active: a?.assignee_active ?? true,
         due_at: due,
-        custom_due_at: a?.due_at ? iso(a.due_at) : null,
+        custom_due_at: autoDue ? null : a?.due_at ? iso(a.due_at) : null,
         workflow: a?.workflow || "open",
         note: a?.note || "",
         version: a?.version || 0,
-        automation_owner: a?.actor === "Vicrez Installer Agent (AI)" && !a?.assigned_to && !a?.automation_paused ? a?.automation_owner || null : null,
+        automation_owner: automatic || null,
         escalation_owner: a?.escalation_owner || null,
         automation_state: a?.automation_state || null,
         support_ticket_id: a?.zendesk_ticket_id || null,
@@ -291,6 +346,7 @@ export async function loadActionQueue(pool: Pool) {
     assignments,
     staff,
     freshness,
+    corrections,
   ] = await Promise.all([
     pool.query(
       "SELECT id,application_id,business_name,status,submitted_at,reviewed_at FROM applications WHERE status IN ('pending','needs_information') ORDER BY submitted_at LIMIT 1001",
@@ -308,16 +364,19 @@ export async function loadActionQueue(pool: Pool) {
       "SELECT id,kind,reference,state,last_error,created_at FROM directory_notifications WHERE state IN ('failed','not_delivered','uncertain','held') ORDER BY created_at LIMIT 1001",
     ),
     pool.query(
-      "SELECT name,checked_at,ok FROM directory_operation_runs WHERE name IN ('backup','notifications','notification-delivery','operations-client','installer-agent','installer-verification','contact-health')",
+      "SELECT name,checked_at,ok FROM directory_operation_runs WHERE name IN ('backup','notifications','notification-delivery','operations-client','installer-agent','installer-verification','contact-health','candidate-promotion','quote-delivery')",
     ),
     pool.query(
-      "SELECT a.*,s.display_name,s.active AS assignee_active,c.owner_name AS automation_owner,c.escalation_owner,c.state AS automation_state,c.paused AS automation_paused,c.zendesk_ticket_id FROM directory_action_assignments a LEFT JOIN directory_staff_users s ON s.id=a.assigned_to LEFT JOIN directory_automation_cases c ON c.task_key=a.task_key",
+      "SELECT a.*,s.display_name,s.active AS assignee_active,c.owner_name AS automation_owner,c.escalation_owner,c.state AS automation_state,c.paused AS automation_paused,c.zendesk_ticket_id,c.next_check_at,c.next_step FROM directory_action_assignments a LEFT JOIN directory_staff_users s ON s.id=a.assigned_to LEFT JOIN directory_automation_cases c ON c.task_key=a.task_key",
     ),
     pool.query(
-      "SELECT id,username,display_name FROM directory_staff_users WHERE active ORDER BY display_name",
+      "SELECT u.id,u.username,u.display_name,u.username=s.review_username AS is_reviewer FROM directory_staff_users u LEFT JOIN directory_security_settings s ON s.id=1 WHERE u.active ORDER BY u.display_name",
     ),
     pool.query(
       "SELECT i.*,(SELECT MIN(g.created_at) FROM directory_owner_grants g WHERE g.installer_id=i.id AND g.active) AS owner_granted_at FROM installers i WHERE i.status='active' AND EXISTS(SELECT 1 FROM directory_owner_grants g WHERE g.installer_id=i.id AND g.active) ORDER BY i.owner_reconfirmed_at NULLS FIRST LIMIT 1001",
+    ),
+    pool.query(
+      "SELECT c.id,c.reference,c.created_at,c.status,i.business_name FROM directory_listing_corrections c JOIN installers i ON i.id=c.installer_id WHERE c.status='pending' ORDER BY c.created_at LIMIT 1001",
     ),
   ]);
   let inquiries: any[] = [];
@@ -339,6 +398,7 @@ export async function loadActionQueue(pool: Pool) {
   for (const [label, rows] of [
     ["Applications", applications.rows],
     ["Ownership requests", claims.rows],
+    ["Listing corrections", corrections.rows],
     ["Pilot candidates", pilot.rows],
     ["Notification issues", notifications.rows],
     ["Listing freshness", freshness.rows],
@@ -349,6 +409,7 @@ export async function loadActionQueue(pool: Pool) {
     deriveActions({
       applications: applications.rows.slice(0, 1000),
       claims: claims.rows.slice(0, 1000),
+      corrections: corrections.rows.slice(0, 1000),
       followups: followups.rows,
       pilot: pilot.rows.slice(0, 1000),
       notifications: notifications.rows.slice(0, 1000),
@@ -357,6 +418,8 @@ export async function loadActionQueue(pool: Pool) {
       freshness: freshness.rows.slice(0, 1000),
     }),
     assignments.rows,
+    Date.now(),
+    staff.rows.find((u) => u.is_reviewer),
   );
   return {
     items,

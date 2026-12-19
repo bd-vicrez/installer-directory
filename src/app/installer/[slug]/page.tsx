@@ -231,6 +231,7 @@ export default async function InstallerPage({
 
               <QuoteButton
                 available={canReceiveQuote(installer)}
+                hasWebsite={!!website}
                 installer={{
                   id: installer.id.toString(),
                   business_name: installer.business_name,

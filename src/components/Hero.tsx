@@ -6,6 +6,8 @@ export default function Hero({
   onSearch,
   isLoading,
   resultCount,
+  checkingOnline,
+  onlineOnly,
   locationLabel,
   initialInput = "",
   service = "",
@@ -14,6 +16,8 @@ export default function Hero({
   onSearch: (input: string, coords?: { lat: number; lng: number }) => void;
   isLoading: boolean;
   resultCount: number | null;
+  checkingOnline?: boolean;
+  onlineOnly?: boolean;
   locationLabel: string | null;
   initialInput?: string;
   service?: string;
@@ -118,7 +122,7 @@ export default function Hero({
         <p role="status" className="text-sm mt-3 ui-muted">
           {resultCount !== null ? (
             <>
-              {resultCount.toLocaleString()} matching listings
+              {checkingOnline ? "Checking online options" : resultCount.toLocaleString() + (onlineOnly ? " confirmed online options loaded" : " matching listings")}
               {locationLabel ? " near " + locationLabel : ""}
             </>
           ) : isLoading ? (

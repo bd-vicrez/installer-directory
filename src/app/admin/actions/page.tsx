@@ -76,7 +76,11 @@ export default function Actions() {
     (r: any) =>
       (kind === "all" || r.kind === kind) &&
       (filter === "all" ||
-        (filter === "overdue" && r.overdue) ||
+        (filter === "overdue" && r.overdue && !r.automatic_due) ||
+        (filter === "delayed" && r.overdue && r.automatic_due) ||
+        (filter === "staff" && r.lane==="staff") ||
+        (filter === "automatic" && r.lane==="automatic") ||
+        (filter === "waiting" && ["shop","waiting"].includes(r.lane)) ||
         (filter === "unassigned" && ((!r.assigned_to && !r.automation_owner) || !r.assignee_active)) ||
         (filter === "mine" && r.assigned_to === data.identity?.id)),
   );
@@ -120,7 +124,7 @@ export default function Actions() {
           <div className="grid sm:grid-cols-3 gap-3">
             {[
               ["Open tasks", data.items.length],
-              ["Overdue", data.items.filter((i: any) => i.overdue).length],
+              ["Overdue staff work", data.items.filter((i: any) => i.overdue && !i.automatic_due).length],
               [
                 "Unassigned / inactive assignee",
                 data.items.filter(
@@ -162,7 +166,11 @@ export default function Actions() {
                 onChange={(e) => setFilter(e.target.value)}
               >
                 <option value="all">All open tasks</option>
-                <option value="overdue">Overdue</option>
+                <option value="staff">Needs a staff decision</option>
+                <option value="waiting">Waiting for a response</option>
+                <option value="automatic">Automatic checks</option>
+                <option value="overdue">Overdue staff work</option>
+                <option value="delayed">Late agent checks</option>
                 <option value="unassigned">Needs assignment</option>
                 <option value="mine" disabled={!data.identity?.id}>
                   Assigned to me
@@ -180,6 +188,7 @@ export default function Actions() {
                 {[
                   "application",
                   "claim",
+                  "correction",
                   "inquiry",
                   "pilot",
                   "notification",
@@ -215,11 +224,14 @@ export default function Actions() {
                   >
                     {item.priority === "urgent" ? "Urgent · " : ""}
                     {item.overdue
-                      ? "Overdue"
+                      ? (item.automatic_due ? "Agent check due" : "Overdue")
                       : item.workflow.replaceAll("_", " ")}
                   </span>
                 </div>
                 <p>{item.reason}</p>
+                {item.default_reviewer && <p>Default reviewer · {item.assignee}</p>}
+                {item.review_step && <p className="text-sm">{item.review_step}</p>}
+                {item.lane==="shop" && <p>Waiting for the shop to respond</p>}
                 {item.automation_owner && (
                   <p className="text-sm bg-blue-50 text-blue-900 rounded p-2">
                     Automated owner: {item.automation_owner}. Staff escalation: {item.escalation_owner}.
@@ -228,7 +240,7 @@ export default function Actions() {
                   </p>
                 )}
                 <p className="text-sm">
-                  {item.kind} · source status: {item.source_status} · due:{" "}
+                  {item.kind} · source status: {item.source_status} · {item.automatic_due ? "Next agent check" : "Due"}{" "}
                   {item.due_at
                     ? new Date(item.due_at).toLocaleString()
                     : "Not set"}
@@ -243,7 +255,7 @@ export default function Actions() {
                   href={item.href}
                 >
                   Open{" "}
-                  {item.kind === "claim"
+                  {item.kind === "correction" ? "listing corrections" : item.kind === "claim"
                     ? "ownership/profile review"
                     : item.kind === "inquiry"
                       ? "inquiry and outcome"

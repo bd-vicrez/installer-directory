@@ -67,6 +67,10 @@ export async function PATCH(request: NextRequest) {
           409,
         );
     }
+    if (b.kind === "correction" && !(await client.query(
+      "SELECT 1 FROM directory_listing_corrections WHERE id::text=$1 AND status='pending' FOR SHARE",
+      [b.record_id],
+    )).rows.length) throw new InputError("This correction has been reviewed. Refresh the queue.",409);
     if (b.assigned_to) {
       const staff = (
         await client.query(

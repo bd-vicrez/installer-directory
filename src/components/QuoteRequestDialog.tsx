@@ -68,12 +68,14 @@ export default function QuoteRequestDialog({
   installer,
   locationLabel,
   initialService = "",
+  onUnavailable,
 }: {
   isOpen: boolean;
   onClose: () => void;
   installer?: QuoteShop;
   locationLabel?: string;
   initialService?: string;
+  onUnavailable?:()=>void;
 }) {
   const flow = installer ? "selected" : "network";
   const [step, setStep] = useState(0);
@@ -295,6 +297,7 @@ export default function QuoteRequestDialog({
           accepted.code === "shop_unavailable"
         )
           attempted.current = "";
+        if (accepted.code === "shop_unavailable") onUnavailable?.();
         if (accepted.code === "request_changed") setChanged(true);
         throw new Error(
           accepted.error ||

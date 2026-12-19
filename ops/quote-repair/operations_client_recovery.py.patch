@@ -1,0 +1,27 @@
+--- operations_worker.py
++++ operations_worker.py
+@@ -56,4 +56,15 @@
+    command(['docker','exec',name,'psql','-U','postgres','-v','ON_ERROR_STOP=1','-c','DROP SCHEMA public'],timeout=30)
+-   with archive.open('rb') as stream:command(['docker','exec','-i',name,'pg_restore','--exit-on-error','--no-owner','--no-acl','-U','postgres','-d','postgres'],stdin=stream,timeout=180)
++   # Adapt only the pre-data DDL for stock PostgreSQL. Preserve the archive
++   # and replay data, indexes, constraints and triggers directly from it.
++   import re
++   restore=['docker','exec','-i',name,'pg_restore','--exit-on-error','--no-owner','--no-acl']
++   with archive.open('rb') as stream:
++    ddl=command(restore+['--section=pre-data','--file=-'],stdin=stream,timeout=90)
++   ddl,count=re.subn(rb'(?m)^ALTER TABLE ONLY public\.[a-z_][a-z0-9_]* ALTER COLUMN [a-z_][a-z0-9_]* SET \(pg_attver=[0-9]+\);\r?\n',b'',ddl)
++   manifest['restore_omitted_column_options']=count
++   command(['docker','exec','-i',name,'psql','-X','-U','postgres','-v','ON_ERROR_STOP=1','-d','postgres'],input=ddl,timeout=90)
++   for section in ('data','post-data'):
++    with archive.open('rb') as stream:
++     command(restore+['--section='+section,'-U','postgres','-d','postgres'],stdin=stream,timeout=180)
+    result=command(['docker','exec',name,'psql','-U','postgres','-At','-c',"SELECT json_build_object('installers',(SELECT count(*) FROM installers),'applications',(SELECT count(*) FROM applications),'claims',(SELECT count(*) FROM directory_claims),'public_tables',(SELECT count(*) FROM pg_tables WHERE schemaname='public'))"],timeout=30)
+    manifest['restore_test']=True;manifest['restored_counts']=json.loads(result)
+@@ -84,6 +95,7 @@
+     result=api(daily=args.daily)
+     if quote_result is not None:result['quote_delivery']=quote_result
+     if not args.daily and result.get('enabled'):result['delivery']=api(delivery=True)
++    if not args.daily:record('operations-client',True,{'cycle':'regular','quote_monitor_reachable':quote_result is not None})
+     print(json.dumps(result))
+   except Exception as e:
+    reason=type(e).__name__ # Never print a connection string, provider response or recipient.

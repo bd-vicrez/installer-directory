@@ -1,4 +1,5 @@
 "use client";
+import {radii} from "@/lib/quote-options";
 interface Props {
   sort: string;
   inquiry: string;
@@ -30,7 +31,7 @@ export default function Filters({
           checked={inquiry === "1"}
           onChange={(e) => onInquiryChange(e.target.checked ? "1" : "")}
         />
-        Shops with an online request option
+        Only show shops available for online requests
       </label>
       <details className="mt-2">
         <summary className="cursor-pointer text-sm font-medium py-2">
@@ -46,7 +47,8 @@ export default function Filters({
               value={radiusFilter}
               onChange={(e) => onRadiusChange(Number(e.target.value))}
             >
-              {[10, 25, 50, 100, 250].map((r) => (
+              {!radii.includes(radiusFilter) && <option value={radiusFilter}>{radiusFilter} miles</option>}
+              {radii.map((r) => (
                 <option value={r} key={r}>
                   {r} miles
                 </option>

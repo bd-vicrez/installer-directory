@@ -276,7 +276,14 @@ export default function ReviewQueue({
                 {row.email} · {row.phone || row.relationship}
               </p>
             </div>
-            {row.automation && <section className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm" aria-label="Automated review"><p className="font-semibold">Agent: {row.automation.state.replaceAll('_',' ')}</p><p>{row.automation.next_step}</p><p className="mt-1 text-slate-600">Last review: {new Date(row.automation.updated_at).toLocaleString()}{row.automation.paused?' · Waiting for staff review':' · Next check: '+new Date(row.automation.next_check_at).toLocaleString()}</p></section>}
+            {row.automation && <section className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm" aria-label="Automated review"><p className="font-semibold">Agent: {row.automation.state.replaceAll('_',' ')}</p><p>{row.automation.next_step}</p>
+              {row.automation.paused && row.automation.reason==="ownership_conflict" &&
+                <p className="font-semibold">Keep access on hold. Check existing grants and competing claims, then verify authority through an independent business contact.</p>}
+              {row.automation.paused && !row.automation.recheck && row.automation.reason==="business_contact_not_corroborated" &&
+                <p>Check the shop’s established contact information. The claimant can submit supporting evidence through their private status link.</p>}
+              {row.automation.paused && !row.automation.recheck && row.automation.missing?.length>0 &&
+                <p>Missing evidence · {row.automation.missing.map((m:string)=>m.replaceAll("_"," ")).join(", ")}</p>}
+              {row.automation.recheck && <p>Public evidence rechecked {new Date(row.automation.recheck.checked_at).toLocaleDateString()}. No verification email or access grant was issued by this check.</p>}<p className="mt-1 text-slate-600">Last review: {new Date(row.automation.updated_at).toLocaleString()}{row.automation.paused?' · Waiting for staff review':' · Next check: '+new Date(row.automation.next_check_at).toLocaleString()}</p></section>}
             {kind === "applications" && (
               <>
                 {row.details?.applicant_update && (

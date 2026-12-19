@@ -4,9 +4,13 @@ import type { PublicInstaller } from "@/lib/public-installers";
 import { formatPhone, formatDistance } from "@/lib/utils";
 import StarRating from "./StarRating";
 import QuoteButton from "./QuoteButton";
+import { availabilityLabel, type Availability } from "@/lib/quote-options";
 
 interface InstallerCardProps {
   installer: PublicInstaller;
+  availability: Availability;
+  onAvailability:(id:string,state:Availability)=>void;
+  retryAvailability:()=>void;
   onClaimClick: () => void;
   onRemovalClick: (installer: PublicInstaller) => void;
   initialService?: string;
@@ -14,10 +18,14 @@ interface InstallerCardProps {
 
 export default function InstallerCard({
   installer,
+  availability,
+  onAvailability,
+  retryAvailability,
   onClaimClick,
   onRemovalClick,
   initialService,
 }: InstallerCardProps) {
+  const direct = !!(installer.phone || installer.website);
   const isVerified = installer.tier === "verified";
 
   return (
@@ -110,11 +118,10 @@ export default function InstallerCard({
 
         {/* Rating */}
         <p
-          className={`text-xs font-medium ${installer.quote_available ? "text-green-800" : "text-gray-600"}`}
+          className={`text-xs font-medium ${availability==="available" ? "text-green-800" : "text-gray-600"}`}
         >
-          {installer.quote_available
-            ? "Online request option · availability checked before opening"
-            : "Contact shop directly"}
+          {availabilityLabel(availability, direct)}
+          {availability==="unknown" && <>{" "}<button onClick={retryAvailability} className="underline">Retry</button></>}
         </p>
         {installer.location_note && (
           <p className="text-xs text-amber-800">{installer.location_note}</p>
@@ -199,9 +206,10 @@ export default function InstallerCard({
 
       {/* Card footer */}
       <div className="px-4 pb-4 pt-2 border-t border-vicrez-border space-y-2">
-        {installer.quote_available && (
+        {availability==="available" && (
           <QuoteButton
             available
+            onAvailability={onAvailability}
             installer={{
               id: String(installer.id),
               business_name: installer.business_name,
@@ -217,10 +225,13 @@ export default function InstallerCard({
           href={`/installer/${installer.slug || installer.id}`}
           className="btn-secondary block w-full text-center text-sm mb-2"
         >
-          {installer.quote_available
-            ? "Shop details & contact"
-            : "View shop contact options"}
+          {direct ? "Shop details & contact" : "View shop details"}
         </a>
+        {!direct && availability!=="available" && (
+          <a className="underline text-sm block mb-2" href={"/?q="+encodeURIComponent(installer.zip_code || installer.city+", "+installer.state)+"&inquiry=1#results"}>
+            Find another installer
+          </a>
+        )}
         {/* Directions & Website buttons */}
         <div className="flex gap-2">
           {installer.lat && installer.lng && (
