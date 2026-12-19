@@ -23,7 +23,8 @@ const MISSING: Record<string, string> = {
     "The request needs valid authorization to list this business.",
 };
 export const RECOVERY_SELECT = `SELECT c.*,a.state AS automation_state,a.paused,a.evidence,a.next_check_at,
- x.actor AS assignment_actor,a.owner_name,
+ x.actor AS assignment_actor,x.assigned_to,a.owner_name,
+ EXISTS(SELECT 1 FROM installers shop WHERE shop.id=c.installer_id AND shop.status='active') AS active_listing,
  v.id AS proof_id,v.expires_at AS proof_expires_at,v.consumed_at,v.cancelled_at,
  (SELECT MAX(created_at) FROM directory_claim_recovery_requests WHERE claim_id=c.id) AS last_recovery_at,
  (SELECT count(*)::int FROM directory_claim_recovery_requests WHERE claim_id=c.id AND created_at>NOW()-INTERVAL '7 days') AS recovery_count,
@@ -38,7 +39,8 @@ export function claimRecoveryStatus(row: any, now = Date.now()) {
   const human =
     !!(row.reviewer && row.reviewer !== ACTOR) ||
     !!(row.assignment_actor && row.assignment_actor !== ACTOR) ||
-    row.owner_name !== ACTOR;
+    row.owner_name !== ACTOR || !!row.assigned_to || !!row.owner_grant_id ||
+    row.consent_version === "owner-profile-v1" || row.active_listing === false;
   const authorityRisk =
     /\b(?:former|ex.employee|researcher|security|test|marketing|marketer|agency|seo|third.party)\b/i.test(
       row.relationship || "",
@@ -61,10 +63,11 @@ export function claimRecoveryStatus(row: any, now = Date.now()) {
     row.automation_state === "awaiting_business_confirmation" &&
     !expired &&
     !row.cancelled_at;
-  const missing = (decision.missing || [])
+  const recheck = row.evidence?.automatic_recheck;
+  const missing = (recheck?.missing || decision.missing || [])
     .filter((k: string) => MISSING[k])
     .map((k: string) => MISSING[k]);
-  if (decision.reason === "business_contact_not_corroborated")
+  if ((recheck?.reason || decision.reason) === "business_contact_not_corroborated")
     missing.unshift(
       "Use the shop’s established business email. Supply a link showing that email on the official business website; email changes require B2B support.",
     );
@@ -79,6 +82,8 @@ export function claimRecoveryStatus(row: any, now = Date.now()) {
   else if (waiting)
     next =
       "Open the private email and confirm your authority before the deadline. A delivered email alone does not approve ownership.";
+  else if (allowed && !expired && recheck?.matches)
+    next = "The latest public records match. Send an update below to request a fresh authority check. Only the private verification step can confirm your business email.";
   else if (allowed)
     next = expired
       ? "Request a fresh verification review below. A new email is sent only after the business and your authority checks pass again."
@@ -102,9 +107,7 @@ export function claimRecoveryStatus(row: any, now = Date.now()) {
             ? "Verification link expired"
             : row.automation_state === "staff_attention"
               ? "Additional verification needed"
-              : row.automation_state === "recovery_requested"
-                ? "New review requested"
-                : "Review status",
+              : "Review status",
     next_step: next,
     missing: row.automation_state === "recovery_requested" ? [] : missing,
     expires_at: waiting ? row.proof_expires_at : null,

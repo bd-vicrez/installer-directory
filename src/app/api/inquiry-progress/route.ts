@@ -50,11 +50,15 @@ export async function POST(request: NextRequest) {
     if (b.action === "view") {
       const row = (
         await getPool().query(
-          "SELECT state,public_message,updated_at FROM directory_inquiry_followup WHERE submission_id=$1",
+          "SELECT state,public_message,updated_at,actor FROM directory_inquiry_followup WHERE submission_id=$1",
           [data.submission_id],
         )
       ).rows[0];
-      data.staff_update = row
+      // A confirmed delivery supersedes only the monitor's original warning.
+      const superseded = ["provider_delivered", "closed"].includes(data.status) &&
+        row?.state === "new" && row.actor === "Vicrez quote delivery monitor" &&
+        row.public_message === "Your request is saved, but notification delivery needs review. No shop receipt or appointment is confirmed.";
+      data.staff_update = row && !superseded
         ? {
             state: row.state,
             public_message: row.public_message,

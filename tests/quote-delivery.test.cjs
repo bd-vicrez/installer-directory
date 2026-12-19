@@ -2,7 +2,10 @@ const test=require('node:test'),assert=require('node:assert/strict'),load=requir
 const job='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 function fixture(data) {
   const keys=new Set(),calls=[];
-  const db={query:async(sql,args)=>{
+  const state={observed:new Date()};
+  const db={connect:async()=>db,release(){},query:async(sql,args)=>{
+    if(sql.includes("FROM directory_quote_monitor_state")) return {rows:[state]};
+    if(sql.startsWith('UPDATE directory_quote_monitor_state')) [state.opened_at,state.healthy_since,state.escalated_at]=args;
     calls.push({sql,args});
     if(sql.startsWith('SELECT event_key'))return {rows:[...keys].map(event_key=>({event_key}))};
     if(sql.includes('INSERT INTO directory_notifications')){
@@ -27,7 +30,7 @@ test('fast alerts deduplicate, preserve human records, and only address configur
   assert.equal(notice.args[2],'bd@vicrez.com');assert.match(notice.args[4],/Keep the suppression in place/);
   assert.ok(f.calls.filter(x=>x.sql.includes('directory_operation_runs')).every(c=>c.args[0]===true));
 });
-test('outages and malformed evidence raise one staff monitor warning per hour',async()=>{
+test('outages and malformed evidence raise one staff monitor warning per incident',async()=>{
   process.env.DIRECTORY_STAFF_ALERT_EMAILS='bd@vicrez.com';
   for(const data of [Error('private token'),{enabled:true,provider_evidence_ok:true,alerts:[null,{submission_id:41,job_id:job,reason:'toString'}]}]){
     const f=fixture(data);assert.equal((await f.run()).ok,false);assert.equal((await f.run()).queued,0);
@@ -45,11 +48,11 @@ test('operations monitoring is isolated from notification sends and delivery rec
   const {POST}=load('app/api/internal/operations/route.ts',{
     '@/lib/db':{getPool:()=>({})},
     '@/lib/notifications':{operationsAuthorized:()=>true,processNotifications:async()=>{calls.push('send');return {enabled:true}},reconcileNotificationDelivery:async()=>{calls.push('delivery');return {enabled:true}}},
-    '@/lib/operations-health':{},
+    '@/lib/operations-health':{queueCorrectionNotices:async()=>calls.push('corrections')},
     '@/lib/quote-delivery-alerts':{queueQuoteDeliveryAlerts:async()=>{calls.push('quote');return {enabled:true}}},
   });
   for(const query of ['?quotes=1','','?delivery=1'])assert.equal((await POST(new Request('https://example.test/api/internal/operations'+query,{method:'POST'}))).status,200);
-  assert.deepEqual(calls,['quote','send','delivery']);
+  assert.deepEqual(calls,['quote','send','delivery','corrections']);
 });
 test('reminder headers target each request customer and reject unsafe reply addresses',()=>{
   const {notificationMessage}=load('lib/notifications.ts');

@@ -4,8 +4,25 @@ import { rfqFetch } from "./directory-rfq";
 export async function operationHealth(db: Pool) {
   const counts = (
     await db.query(`SELECT
- (SELECT COUNT(*)::int FROM applications WHERE status IN ('pending','needs_information') AND submitted_at<NOW()-INTERVAL '1 day') AS applications_overdue,
- (SELECT COUNT(*)::int FROM directory_claims WHERE status IN ('pending','needs_information','verified') AND submitted_at<NOW()-INTERVAL '1 day') AS claims_overdue,
+ (SELECT COUNT(*)::int FROM applications r
+    LEFT JOIN directory_action_assignments x ON x.task_key='application:'||r.id
+    LEFT JOIN directory_automation_cases a ON a.task_key=x.task_key
+    WHERE r.status IN ('pending','needs_information')
+    AND COALESCE(x.due_at,r.submitted_at+INTERVAL '1 day')<NOW()
+    AND NOT COALESCE(x.actor='Vicrez Installer Agent (AI)' AND x.assigned_to IS NULL AND NOT a.paused,false)) AS applications_overdue,
+ (SELECT COUNT(*)::int FROM directory_claims r
+    LEFT JOIN directory_action_assignments x ON x.task_key='claim:'||r.id
+    LEFT JOIN directory_automation_cases a ON a.task_key=x.task_key
+    WHERE r.status IN ('pending','needs_information','verified')
+    AND COALESCE(x.due_at,r.submitted_at+INTERVAL '1 day')<NOW()
+    AND NOT COALESCE(x.actor='Vicrez Installer Agent (AI)' AND x.assigned_to IS NULL AND NOT a.paused,false)) AS claims_overdue,
+ (SELECT COUNT(*)::int FROM directory_listing_corrections WHERE status='pending') AS corrections_pending,
+ (SELECT COUNT(*)::int FROM directory_automation_cases a JOIN directory_action_assignments x ON x.task_key=a.task_key
+    WHERE a.kind IN ('application','claim') AND NOT a.paused AND x.actor='Vicrez Installer Agent (AI)' AND x.assigned_to IS NULL
+    AND a.state IN ('needs_information','recovery_requested','retry','awaiting_business_confirmation')
+    AND a.next_check_at < NOW()-INTERVAL '2 hours'
+    AND ((a.kind='application' AND EXISTS (SELECT 1 FROM applications t WHERE t.id::text=a.record_id AND t.status IN ('pending','needs_information')))
+      OR (a.kind='claim' AND EXISTS (SELECT 1 FROM directory_claims t WHERE t.id::text=a.record_id AND t.status IN ('pending','needs_information'))))) AS delayed_checks,
  (SELECT COUNT(*)::int FROM directory_notifications WHERE state IN ('uncertain','failed','held','not_delivered') OR (state IN ('pending','retry') AND created_at<NOW()-INTERVAL '15 minutes') OR (state='accepted' AND accepted_at<NOW()-INTERVAL '1 day')) AS notification_attention,
  (SELECT COUNT(*)::int FROM directory_inquiry_followup WHERE next_followup_at<NOW() AND state NOT IN ('booked','declined')) AS followups_due,
  (SELECT checked_at FROM directory_operation_runs WHERE name='backup' AND ok=true) AS last_backup,
@@ -94,11 +111,13 @@ export async function operationHealth(db: Pool) {
       "Installer application and inquiry agent check-in is missing or older than 30 hours",
     );
   for (const [key, label] of [
-    ["applications_overdue", "applications awaiting review over 24 hours"],
+    ["applications_overdue", "applications past their staff deadline"],
+    ["delayed_checks", "automated checks more than two hours late"],
     [
-      "claims_overdue",
-      "ownership/correction requests awaiting review over 24 hours",
+      "corrections_pending",
+      "owner corrections to review at https://installers.vicrez.com/admin/claims#correction-review",
     ],
+    ["claims_overdue", "ownership requests past their staff deadline"],
     ["notification_attention", "notifications needing review"],
     ["followups_due", "inquiry follow-ups due"],
   ])
@@ -141,15 +160,45 @@ export async function operationHealth(db: Pool) {
     );
   return { counts, inquiry, issues };
 }
+// An existing notification is the idempotency record. Running this on the
+// staff worker leaves the owner's submission independent of email availability.
+export async function queueCorrectionNotices(db: Pool) {
+  const recipients = [
+    ...new Set(
+      (process.env.DIRECTORY_STAFF_ALERT_EMAILS || "")
+        .split(",")
+        .map((x) => x.trim().toLowerCase())
+        .filter((x) => /^[a-z0-9._%+-]+@vicrez\.com$/.test(x)),
+    ),
+  ];
+  if (!recipients.length) return 0;
+  const notices = await db.query(
+    `INSERT INTO directory_notifications
+    (event_key,kind,record_id,recipient,reference,outcome,public_message)
+    SELECT 'correction-review:'||c.id::text||':'||r.email,'staff',c.id::text,r.email,c.reference,'staff_alert',
+      'A shop owner submitted a listing correction. Compare the current listing and proposed changes at https://installers.vicrez.com/admin/claims#correction-review'
+    FROM directory_listing_corrections c CROSS JOIN unnest($1::text[]) r(email)
+    WHERE c.status='pending' AND NOT EXISTS (SELECT 1 FROM directory_notifications n WHERE n.event_key='correction-review:'||c.id::text||':'||r.email)
+    ORDER BY c.created_at LIMIT 20 ON CONFLICT(event_key) DO NOTHING RETURNING id`,
+    [recipients],
+  );
+  return notices.rows.length;
+}
 export async function queueStaffDigest(db: Pool) {
   const health = await operationHealth(db),
     day = new Date().toISOString().slice(0, 10);
   const queue = await loadActionQueue(db);
-  const overdue = queue.items.filter((i) => i.overdue).length,
+  const overdue = queue.items.filter(
+      (i) => i.overdue && !i.automatic_due,
+    ).length,
     unassigned = queue.items.filter(
       (i) => (!i.assigned_to && !i.automation_owner) || !i.assignee_active,
     ).length;
-  if (overdue) health.issues.push(overdue + " overdue action-queue tasks");
+  if (overdue)
+    health.issues.push(
+      overdue +
+        " overdue staff tasks at https://installers.vicrez.com/admin/actions",
+    );
   if (unassigned)
     health.issues.push(
       unassigned + " action-queue tasks need an active staff assignment",

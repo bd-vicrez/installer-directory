@@ -55,7 +55,7 @@ def commit(agent,c,ev,d):
    q.execute(LOCK_CLAIM,(c['id'],));fresh=q.fetchone()
    q.execute('SELECT * FROM directory_action_assignments WHERE task_key=%s FOR UPDATE',(key,));assignment=q.fetchone()
    q.execute('SELECT * FROM directory_automation_cases WHERE task_key=%s FOR UPDATE',(key,));case=q.fetchone()
-   if not fresh or fresh['status'] not in ('pending','needs_information') or fingerprint(fresh)!=fp or (fresh['reviewer'] and fresh['reviewer']!=ACTOR) or (assignment and assignment['actor']!=ACTOR) or (case and case['paused']):return 'changed_or_human_owned'
+   if not fresh or fresh['status'] not in ('pending','needs_information') or fingerprint(fresh)!=fp or (fresh['reviewer'] and fresh['reviewer']!=ACTOR) or (assignment and (assignment['actor']!=ACTOR or assignment['assigned_to'])) or (case and case['paused']):return 'changed_or_human_owned'
    if fresh['ownership_conflict']:d={'state':'staff_attention','reason':'ownership_conflict'}
    # Existing proof is never silently resent. Expiry and changed inputs need staff review.
    q.execute('SELECT id,expires_at,consumed_at,cancelled_at,created_at FROM directory_claim_verifications WHERE claim_id=%s ORDER BY created_at DESC,id DESC LIMIT 1',(c['id'],));prior=q.fetchone()
@@ -92,11 +92,56 @@ def commit(agent,c,ev,d):
    q.execute("INSERT INTO directory_review_audit(kind,record_id,actor,action,note,after_data) VALUES('claim',%s,%s,'automated_verification_review',%s,%s)",(c['id'],ACTOR,note,Json(d)))
    return d['state']
 
+# Only one public-evidence refresh for a recent, agent-owned hold. This path
+# has no proof, mail, approval, unpause or assignment side effects.
+RECHECK=SELECT+""" JOIN directory_automation_cases a ON a.task_key='claim:'||c.id
+ JOIN directory_action_assignments x ON x.task_key=a.task_key
+ WHERE c.status='needs_information' AND c.consent_version='listing-claim-v1'
+ AND c.consent_at IS NOT NULL AND c.owner_grant_id IS NULL AND c.submitted_at>NOW()-INTERVAL '30 days'
+ AND lower(trim(c.relationship)) IN ('owner','shop owner','business owner','manager','general manager','co-owner','co owner','owner/operator')
+ AND c.reviewer=%s AND a.owner_name=%s AND x.actor=%s AND x.assigned_to IS NULL
+ AND a.paused AND a.state='staff_attention' AND a.next_check_at<=NOW()
+ AND a.evidence->'decision'->>'reason' IN ('business_evidence_incomplete','business_contact_not_corroborated')
+ AND NOT (a.evidence ? 'automatic_recheck')
+ AND i.status='active' AND trim(i.website)<>'' AND trim(i.phone)<>'' AND trim(i.street_address)<>''
+ AND trim(i.city)<>'' AND trim(i.state)<>'' AND trim(i.zip_code)<>''
+ AND NOT EXISTS(SELECT 1 FROM directory_claim_verifications p WHERE p.claim_id=c.id)
+ AND NOT EXISTS(SELECT 1 FROM directory_owner_grants g WHERE g.installer_id=c.installer_id)
+ AND NOT EXISTS(SELECT 1 FROM directory_claims o WHERE o.installer_id=c.installer_id AND o.id<>c.id AND o.status IN ('pending','needs_information','verified'))"""
+RECHECK_BUDGET=""" AND NOT EXISTS(SELECT 1 FROM directory_automation_attempts t WHERE t.application_id=a.task_key AND t.created_at>NOW()-INTERVAL '12 hours')
+ AND (SELECT count(*) FROM directory_automation_attempts t WHERE t.application_id=a.task_key AND t.created_at>=a.next_check_at)<2"""
+def recheck_holds(agent,remaining):
+ if remaining<=0:return
+ params=(ACTOR,ACTOR,ACTOR)
+ for c in agent.query(RECHECK+RECHECK_BUDGET+" ORDER BY a.next_check_at LIMIT %s",params+(min(2,remaining),)):
+  key='claim:'+c['id']
+  if agent.live:agent.query('INSERT INTO directory_automation_attempts(application_id) VALUES(%s)',(key,))
+  try:
+   ev=gather({**c['shop_snapshot'],'id':'claim-'+c['id'],'email':'','install_capabilities':[],'details':{},'consent_at':c['consent_at'],'consent_version':c['consent_version']},agent.cfg)
+   decision=decide(c,ev)
+  except Exception as e:
+   agent.report['errors'].append({'claim':'CLM-'+c['id'][:8].upper(),'error':type(e).__name__})
+   continue
+  ready=decision['state']=='awaiting_business_confirmation'
+  step=('Business evidence now matches. Ask the claimant to request fresh verification through their private status link.' if ready else
+        'Contact the shop independently using its published business contact. Ask for evidence of the claimant’s authority.' if decision['reason']=='business_contact_not_corroborated' else
+        'Check missing business evidence: '+', '.join(decision.get('missing',[])).replace('_',' ')+'.')+' Access remains on hold.'
+  if agent.live:
+   with agent.db:
+    with agent.db.cursor(cursor_factory=RealDictCursor) as q:
+     q.execute('SELECT pg_advisory_xact_lock(19313,hashtext(%s))',(key,))
+     q.execute(RECHECK+' AND c.id=%s FOR UPDATE OF c,i,a,x',params+(c['id'],));fresh=q.fetchone()
+     if not fresh or fresh['ownership_conflict'] or fingerprint(fresh)!=fingerprint(c) or fresh['email']!=c['email'] or fresh['relationship']!=c['relationship']:continue
+     summary={'checked_at':stamp().isoformat(),'reason':decision['reason'],'missing':decision.get('missing',[]),'matches':ready}
+     q.execute("UPDATE directory_automation_cases SET evidence=evidence||%s,next_step=%s,updated_at=NOW() WHERE task_key=%s",(Json({'automatic_recheck':summary}),step,key))
+     q.execute("INSERT INTO directory_review_audit(kind,record_id,actor,action,note,after_data) VALUES('claim',%s,%s,'held_evidence_recheck',%s,%s)",(c['id'],ACTOR,step,Json(summary)))
+  agent.report['claims'].append({'reference':'CLM-'+c['id'][:8].upper(),'business':c['shop_snapshot']['business_name'],'decision':decision,'result':'evidence_only_hold'})
+
 def run(agent):
  rows=agent.query(SELECT+f""" LEFT JOIN directory_automation_cases a ON a.task_key='claim:'||c.id
   LEFT JOIN directory_action_assignments x ON x.task_key='claim:'||c.id
   WHERE {PROOF_CANDIDATE} AND c.status IN ('pending','needs_information') AND (c.reviewer='' OR c.reviewer=%s)
-   AND (x.actor IS NULL OR x.actor=%s) AND NOT COALESCE(a.paused,false)
+   AND (x.actor IS NULL OR x.actor=%s) AND x.assigned_to IS NULL AND NOT COALESCE(a.paused,false)
   ORDER BY (a.task_key IS NULL) DESC,a.updated_at NULLS FIRST,c.submitted_at LIMIT 500""",(ACTOR,ACTOR))
  used=agent.query("SELECT count(*) n FROM directory_automation_attempts WHERE created_at>=date_trunc('day',NOW())")[0]['n'];attempted=0
  for c in rows:
@@ -121,7 +166,8 @@ def run(agent):
      with agent.db.cursor(cursor_factory=RealDictCursor) as q:
       key='claim:'+c['id'];q.execute('SELECT pg_advisory_xact_lock(19313,hashtext(%s))',(key,))
       q.execute(LOCK_CLAIM,(c['id'],));fresh=q.fetchone()
-      q.execute('SELECT actor FROM directory_action_assignments WHERE task_key=%s',(key,));assignment=q.fetchone()
-      q.execute('SELECT paused FROM directory_automation_cases WHERE task_key=%s FOR UPDATE',(key,));case=q.fetchone()
-      if fresh and fresh['status'] in ('pending','needs_information') and fingerprint(fresh)==fp and (not fresh['reviewer'] or fresh['reviewer']==ACTOR) and (not assignment or assignment['actor']==ACTOR) and (not case or not case['paused']):
-       agent.save_case(q,'claim',c['id'],'retry','Evidence source unavailable; retry after one hour. No owner access granted.',stamp()+timedelta(hours=1),fp,{'error':type(e).__name__})
+      q.execute('SELECT actor,assigned_to FROM directory_action_assignments WHERE task_key=%s',(key,));assignment=q.fetchone()
+      q.execute('SELECT paused,state FROM directory_automation_cases WHERE task_key=%s FOR UPDATE',(key,));case=q.fetchone()
+      if fresh and fresh['status'] in ('pending','needs_information') and fingerprint(fresh)==fp and (not fresh['reviewer'] or fresh['reviewer']==ACTOR) and (not assignment or (assignment['actor']==ACTOR and not assignment['assigned_to'])) and (not case or not case['paused']):
+       agent.save_case(q,'claim',c['id'],'recovery_requested' if case and case['state']=='recovery_requested' else 'retry','Evidence source unavailable; retry after one hour. No owner access granted.',stamp()+timedelta(hours=1),fp,{'error':type(e).__name__})
+ recheck_holds(agent,min(agent.cfg['max_ai_reviews_per_day']-used,max(1,agent.cfg['max_applications_per_run']//2)-attempted))

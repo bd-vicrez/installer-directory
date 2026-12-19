@@ -16,7 +16,12 @@ export default function SecurityPage() {
   });
   async function refresh() {
     const r = await fetch("/api/admin/security", { cache: "no-store" });
-    if (r.ok) setData(await r.json());
+    if (r.ok) {
+      const settings=await r.json();
+      setData(settings);
+      if (settings.review_username && !settings.users.some((u:any)=>u.username===settings.review_username))
+        setForm(f=>f.username ? f : {...f, username:settings.review_username});
+    }
     else setError("Could not load security settings.");
   }
   useEffect(() => {
@@ -96,6 +101,13 @@ export default function SecurityPage() {
             Signed in as {data.identity.username}. Shared login:{" "}
             {data.named_only ? "disabled" : "available during enrollment"}.
           </p>
+          {data.review_username && (
+            <p className="rounded bg-blue-50 text-blue-950 p-3">
+              Default ownership reviewer · {data.review_username} · {data.users.some((u:any)=>u.username===data.review_username && u.active)
+              ? "Active" : data.users.some((u:any)=>u.username===data.review_username) ? "Disabled" :
+              "Enrollment pending. Set your own password and confirm your authenticator below. Save your recovery codes privately."}
+            </p>
+          )}
           {data.users.map((u: any) => (
             <div key={u.id} className="border-t pt-2">
               <p>
@@ -222,12 +234,11 @@ export default function SecurityPage() {
             />
           </label>
           <label className="block">
-            Personal username
+            Personal username or Vicrez email
             <input
               required
               minLength={3}
               maxLength={64}
-              pattern="[a-zA-Z0-9._-]+"
               autoComplete="username"
               className="input-field w-full"
               value={form.username}

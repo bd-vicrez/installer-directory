@@ -1,0 +1,10 @@
+--- operations_worker.py
++++ operations_worker.py
+@@ -84,6 +84,7 @@
+     result=api(daily=args.daily)
+     if quote_result is not None:result['quote_delivery']=quote_result
+     if not args.daily and result.get('enabled'):result['delivery']=api(delivery=True)
++    if not args.daily:record('operations-client',True,{'cycle':'regular','quote_monitor_reachable':quote_result is not None})
+     print(json.dumps(result))
+   except Exception as e:
+    reason=type(e).__name__ # Never print a connection string, provider response or recipient.

@@ -79,6 +79,59 @@ class ClaimDatabaseTest(unittest.TestCase):
    self.assertEqual(x.query("SELECT count(*) n FROM directory_notifications WHERE kind='claim' AND outcome='needs_information' AND state='pending'")[0]['n'],0)
    self.assertTrue(x.query('SELECT directory_claim_proof_eligible(id) eligible FROM directory_claim_verifications')[0]['eligible'])
   finally:x.db.close()
+ def held(self,x):
+  a,e=seed();x.cfg.update(max_applications_per_run=6,max_ai_reviews_per_day=20);x.report['claims']=[]
+  shop=x.commit_application(a,fingerprint(a),e,app_decide(a,e,[]))['installer_id'];cid=str(uuid.uuid4())
+  x.query("INSERT INTO directory_claims(id,request_id,payload_hash,installer_id,name,email,relationship,correction,consent_version) VALUES(%s,%s,'qa',%s,'QA owner',%s,'owner','Correct business listing','listing-claim-v1')",(cid,cid,shop,a['email']))
+  row=x.query(claims.SELECT+' WHERE c.id=%s',(cid,))[0]
+  self.assertEqual(claims.commit(x,row,{},dict(reason='business_evidence_incomplete',state='staff_attention')),'staff_attention')
+  x.query("UPDATE directory_automation_cases SET next_check_at=NOW()-INTERVAL '1 day' WHERE task_key=%s",('claim:'+cid,))
+  return cid,e
+ def test_paused_recheck_is_private_bounded_and_does_not_send(self):
+  x=make_agent()
+  try:
+   cid,e=self.held(x)
+   prior=x.query('SELECT count(*) n FROM directory_notifications')
+   with patch('claims.gather',return_value=e) as gather:
+    claims.run(x);claims.run(x)
+    self.assertEqual(gather.call_count,1);self.assertEqual(gather.call_args.args[0]['email'],'')
+   case=x.case('claim:'+cid)
+   self.assertTrue(case['paused']);self.assertTrue(case['evidence']['automatic_recheck']['matches'])
+   self.assertEqual(prior,x.query('SELECT count(*) n FROM directory_notifications'))
+   self.assertFalse(x.query('SELECT 1 FROM directory_claim_verifications'));self.assertFalse(x.query('SELECT 1 FROM directory_owner_grants'))
+  finally:x.db.close()
+ def test_held_failures_are_bounded_and_keep_claim_paused(self):
+  x=make_agent()
+  try:
+   cid,e=self.held(x)
+   with patch('claims.gather',side_effect=TimeoutError()) as gather:
+    claims.run(x);claims.run(x)
+    self.assertEqual(gather.call_count,1)
+    x.query("UPDATE directory_automation_cases SET next_check_at=now()-INTERVAL '6 days' WHERE task_key=%s",('claim:'+cid,))
+    for _ in range(2):
+     x.query("UPDATE directory_automation_attempts SET created_at=created_at-INTERVAL '13 hours'")
+     claims.run(x)
+    self.assertEqual(gather.call_count,2)
+   self.assertTrue(x.case('claim:'+cid)['paused'])
+   self.assertNotIn('automatic_recheck',x.case('claim:'+cid)['evidence'])
+  finally:x.db.close()
+ def test_paused_recheck_stops_on_takeover_or_conflict(self):
+  x=make_agent()
+  try:
+   cid,e=self.held(x)
+   def takeover(*args):
+    x.query("UPDATE directory_action_assignments SET actor='QA staff' WHERE task_key=%s",('claim:'+cid,))
+    return e
+   with patch('claims.gather',side_effect=takeover) as gather:
+    claims.run(x);claims.run(x)
+    self.assertEqual(gather.call_count,1)
+   self.assertNotIn('automatic_recheck',x.case('claim:'+cid)['evidence'])
+   x.query("UPDATE directory_action_assignments SET actor=%s WHERE task_key=%s",(claims.ACTOR,'claim:'+cid))
+   x.query("UPDATE directory_automation_cases SET evidence=%s WHERE task_key=%s",(Json({'decision':{'reason':'ownership_conflict'}}),'claim:'+cid))
+   with patch('claims.gather') as gather:
+    claims.run(x);gather.assert_not_called()
+   self.assertTrue(x.case('claim:'+cid)['paused'])
+  finally:x.db.close()
  def test_staff_takeover_prevents_proof_queue(self):
   a,e=seed();x=make_agent()
   try:

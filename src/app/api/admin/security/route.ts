@@ -26,11 +26,9 @@ export async function GET(request: NextRequest) {
             "SELECT id,username,display_name,active,created_at,last_login_at,totp_login_verified_at,recovery_verified_at,jsonb_array_length(recovery_hashes) AS recovery_codes_remaining FROM directory_staff_users ORDER BY created_at",
           )
         ).rows,
-        named_only: (
-          await getPool().query(
-            "SELECT named_only FROM directory_security_settings WHERE id=1",
-          )
-        ).rows[0]?.named_only,
+        ...(await getPool().query(
+          "SELECT named_only,review_username FROM directory_security_settings WHERE id=1",
+        )).rows[0],
       },
       { headers },
     );
@@ -57,11 +55,12 @@ export async function POST(request: NextRequest) {
         display = textField(b.display_name, "name", 2, 100),
         password = textField(b.password, "password", 12, 128);
       if (
-        !/^[a-z0-9._-]+$/.test(username) ||
-        username === (process.env.ADMIN_USERNAME || "admin")
+        !(/^[a-z0-9._-]+$/.test(username) ||
+          /^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*@vicrez\.com$/.test(username)) ||
+        username === (process.env.ADMIN_USERNAME || "admin").toLowerCase()
       )
         throw new InputError(
-          "Use a personal username different from the shared login",
+          "Use a personal username or a Vicrez email different from the shared login",
         );
       if (
         (

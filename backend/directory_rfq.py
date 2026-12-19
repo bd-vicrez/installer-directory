@@ -340,7 +340,17 @@ async def selected_shop_available(installer_id):
 
 @router.post('/internal/directory-rfq/recipient-availability')
 async def recipient_availability(request:Request):
-    require_service(request);body=await read_body(request,1024)
+    require_service(request);body=await read_body(request,12288)
+    # The trusted directory server resolves current shop inboxes in a single
+    # query. No client-provided address or result is used for dispatch.
+    if 'recipients' in body:
+        recipients=body['recipients']
+        if (not isinstance(recipients,list) or not 1<=len(recipients)<=24
+                or any(not isinstance(v,str) or len(v)>255 or not re.fullmatch(r'[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+',v) for v in recipients)):
+            raise HTTPException(400,'Invalid availability batch')
+        states=await quote_delivery.recipient_states(recipients,connect)
+        flags=[{'allowed':True,'suppressed':False}.get(states.get(v.lower(),{}).get('state')) for v in recipients]
+        return JSONResponse({'available':flags},headers={'Cache-Control':'private, no-store'})
     iid=body.get('installer_id')
     if not isinstance(iid,str) or not 1<=len(iid)<=80:raise HTTPException(400,'Choose a shop')
     return JSONResponse({'available':await selected_shop_available(iid)},headers={'Cache-Control':'private, no-store'})

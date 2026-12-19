@@ -86,15 +86,47 @@ def epoch(value):
     return (parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)).timestamp()
 
 
+def linked_send(own, triggers, events, email):
+    """Join a unique private response URL to its provider send. Never store the URL."""
+    link = own['attributes']['event_properties'].get('shop_response_url')
+    if not isinstance(link, str) or not link.startswith('https://installers.vicrez.com/shop-response#') or not link.split('#', 1)[1]:
+        return None
+    if sum(t['attributes']['event_properties'].get('shop_response_url') == link for t in triggers) != 1:
+        return None
+    sends = set()
+    for event in events:
+        a = event.get('attributes', {})
+        p = a.get('event_properties', {})
+        if (event.get('relationships', {}).get('metric', {}).get('data', {}).get('id') != 'WCQK7G'
+                or p.get('$flow') != FLOW or p.get('$message') != MESSAGE
+                or str(p.get('Recipient Email Address', '')).strip().lower() != email
+                or p.get('URL') != link or p.get('Bot Click') is not False
+                or epoch(a['datetime']) < epoch(own['attributes']['datetime'])):
+            continue
+        parts = str(p.get('$event_id', '')).split(':')
+        if len(parts) == 3 and parts[0] == MESSAGE and parts[1] and parts[2].isdigit():
+            sends.add(':'.join(parts[:2]))
+    if len(sends) != 1:
+        return None
+    send = sends.pop()
+    # Conflicting private links on the same send invalidate the attribution.
+    for event in events:
+        p = event.get('attributes', {}).get('event_properties', {})
+        if (str(p.get('$event_id', '')).startswith(send+':')
+                and str(p.get('URL', '')).startswith('https://installers.vicrez.com/shop-response#')
+                and p['URL'] != link):
+            return None
+    return send
+
+
 def evidence_for(job, triggers, events):
     """Never attribute another request's send to this request.
 
     Klaviyo reports the unrendered subject, not the VZ reference. Multiple trigger
-    events to one recipient are ambiguous; retain that uncertainty for staff.
+    events require a unique link-to-send join. A click alone is not delivery.
     """
     own=[e for e in triggers if e.get('attributes',{}).get('event_properties',{}).get('$event_id')==job['id']]
     if len(own)!=1:return {'state':'unconfirmed','last_error':'trigger_evidence_unavailable'}
-    if len(triggers)!=1:return {'state':'ambiguous','last_error':'multiple_requests_to_recipient'}
     payload=json.loads(job['payload']);email=payload['installer']['email'].strip().lower()
     started=epoch(own[0]['attributes']['datetime']);matches=[]
     for event in events:
@@ -104,8 +136,16 @@ def evidence_for(job, triggers, events):
             or str(p.get('Recipient Email Address','')).strip().lower()!=email
             or epoch(a['datetime'])<started or not str(p.get('$event_id','')).startswith(MESSAGE+':')):continue
         matches.append(event)
+    if len(triggers)!=1:
+        send=linked_send(own[0],triggers,events,email)
+        if not send:return {'state':'ambiguous','last_error':'multiple_requests_to_recipient'}
+        matches=[e for e in matches if e['attributes']['event_properties']['$event_id']==send
+                 or (e['attributes']['event_properties']['$event_id'].startswith(send+':') and
+                     METRICS[e['relationships']['metric']['data']['id']]!='delivered')]
+        if matches and not any(e['attributes']['event_properties']['$event_id']==send for e in matches):
+            return {'state':'ambiguous','last_error':'multiple_provider_sends'}
     if not matches:return {'state':'unconfirmed','last_error':None}
-    if len({e['attributes']['event_properties']['$event_id'] for e in matches})!=1:
+    if len(triggers)==1 and len({e['attributes']['event_properties']['$event_id'] for e in matches})!=1:
         return {'state':'ambiguous','last_error':'multiple_provider_sends'}
     # Negative delivery evidence dominates a prior delivery event.
     failures=[e for e in matches if METRICS[e['relationships']['metric']['data']['id']]!='delivered']
@@ -150,6 +190,9 @@ async def reconcile(connect):
             except (httpx.HTTPError,ValueError,KeyError,TypeError,AttributeError,RuntimeError):ok=False
             with connect() as conn:
                 previous=conn.execute('SELECT * FROM directory_delivery_checks WHERE job_id=?',(job['id'],)).fetchone()
+                # Never erase a known negative result during a partial or later lookup.
+                if previous and previous['state'] in ('bounced','dropped','spam') and value['state'] not in ('bounced','dropped','spam'):
+                    value=dict(previous)
                 if value['last_error']=='provider_evidence_unavailable' and previous:
                     value={**dict(previous),'last_error':'provider_evidence_unavailable'}
                 conn.execute('''INSERT INTO directory_delivery_checks(job_id,state,event_id,occurred_at,checked_at,last_error)

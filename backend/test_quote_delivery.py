@@ -95,6 +95,49 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
         event={'id':'received','attributes':{'datetime':'2026-11-06T01:00:10Z','event_properties':{'$flow':delivery.FLOW,'$message':delivery.MESSAGE,'Recipient Email Address':'shop@example.test','$event_id':delivery.MESSAGE+':send1'}},'relationships':{'metric':{'data':{'id':'T3YY6J'}}}}
         return job,trigger,event
 
+    async def test_batch_only_trusted_server_returns_flags_in_order_and_never_sends(self):
+        app=FastAPI();app.include_router(rfq.router)
+        route='/internal/directory-rfq/recipient-availability'
+        emails=['shop@example.test','blocked@example.test','missing@example.test','shop@example.test']
+        states={emails[0]:{'state':'allowed'},emails[1]:{'state':'suppressed'}}
+        async with RealClient(transport=httpx.ASGITransport(app=app),base_url='https://example.test') as client:
+            self.assertIn((await client.post(route,json={'recipients':emails})).status_code,[401,403])
+            client.headers['Authorization']='Bearer '+rfq.secret()
+            with patch.object(delivery,'recipient_states',AsyncMock(return_value=states)) as check:
+                for bad in [[],emails*7,['malformed'],[{}],emails[0]]:
+                    self.assertEqual((await client.post(route,json={'recipients':bad})).status_code,400)
+                check.assert_not_called()
+                response=await client.post(route,json={'recipients':emails})
+                self.assertEqual(response.json(),{'available':[True,False,None,True]})
+                self.assertIn('no-store',response.headers['cache-control'])
+                self.assertEqual(self.count('directory_outbox'),0)
+
+    def test_shared_recipient_requires_unique_exact_link_and_actual_delivery(self):
+        job,trigger,event=self.evidence()
+        link='https://installers.vicrez.com/shop-response#private1'
+        trigger['attributes']['event_properties']['shop_response_url']=link
+        other=copy.deepcopy(trigger)
+        other['attributes']['event_properties'].update({'$event_id':'other','shop_response_url':link+'0'})
+        click=copy.deepcopy(event);click['relationships']['metric']['data']['id']='WCQK7G'
+        click['attributes']['event_properties'].update({'$event_id':delivery.MESSAGE+':send1:4','Bot Click':False,'URL':link})
+        def state(*events):return delivery.evidence_for(job,[trigger,other],events)['state']
+        self.assertEqual(state(click),'unconfirmed')
+        self.assertEqual(state(event,click),'delivered')
+        self.assertEqual(state(event),'ambiguous')
+        for key,value in [('URL',link+'0'),('Bot Click',True),('$flow','wrong'),('$message','wrong'),('Recipient Email Address','other@example.test'),('$event_id',delivery.MESSAGE+':send1:bad')]:
+            bad=copy.deepcopy(click);bad['attributes']['event_properties'][key]=value
+            self.assertEqual(state(event,bad),'ambiguous')
+        second=copy.deepcopy(click);second['attributes']['event_properties']['$event_id']=delivery.MESSAGE+':send2:6'
+        self.assertEqual(state(event,click,second),'ambiguous')
+        second=copy.deepcopy(click);second['attributes']['event_properties']['URL']=link+'0'
+        self.assertEqual(state(event,click,second),'ambiguous')
+        failed=copy.deepcopy(event);failed['relationships']['metric']['data']['id']='UdpNYA'
+        self.assertEqual(state(event,click,failed),'bounced')
+        failed['attributes']['event_properties']['$event_id']+=':later'
+        self.assertEqual(state(event,click,failed),'bounced')
+        other['attributes']['event_properties']['shop_response_url']=link
+        self.assertEqual(state(event,click),'ambiguous')
+
     def test_delivery_evidence_requires_unique_trigger_and_send_and_failure_wins(self):
         job,trigger,event=self.evidence()
         self.assertEqual(delivery.evidence_for(job,[trigger],[event])['state'],'delivered')

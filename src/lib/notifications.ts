@@ -53,6 +53,7 @@ export function notificationMessage(row: Record<string, any>) {
     rejected: "Request not approved",
     test: "Delivery test",
     staff_alert: "Review queue needs attention",
+    staff_recovered: "Quote delivery monitoring recovered",
   };
   const label = labels[row.outcome] || "Request update";
   const type =
@@ -75,6 +76,7 @@ export function notificationMessage(row: Record<string, any>) {
       "Your request was not approved in its current form. Open the status link for the reviewer’s public update. You can reply with this reference if you need clarification.",
     pending: "Your request is pending review.",
     test: "This is the designated Vicrez installer notification delivery test. No customer application, shop claim or installation inquiry was created.",
+    staff_recovered: "Monitoring has resumed. Individual quote exceptions still need their own review.",
     staff_alert:
       "The installer operations queue needs attention. Review the counts below and open https://installers.vicrez.com/admin/actions for prioritized tasks and https://installers.vicrez.com/admin/operations for delivery evidence. Sign in to view private requests.",
   };

@@ -5,8 +5,12 @@ import {
   reconcileNotificationDelivery,
 } from "@/lib/notifications";
 import { getPool } from "@/lib/db";
-import { operationHealth, queueStaffDigest } from "@/lib/operations-health";
-import { queueQuoteDeliveryAlerts } from '@/lib/quote-delivery-alerts';
+import {
+  operationHealth,
+  queueStaffDigest,
+  queueCorrectionNotices,
+} from "@/lib/operations-health";
+import { queueQuoteDeliveryAlerts } from "@/lib/quote-delivery-alerts";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 export async function POST(request: Request) {
@@ -23,9 +27,24 @@ export async function POST(request: Request) {
         },
       );
     const delivery = new URL(request.url).searchParams.get("delivery") === "1";
-    if (new URL(request.url).searchParams.get('quotes') === '1')
-      return NextResponse.json(await queueQuoteDeliveryAlerts(db), {headers:{'Cache-Control':'no-store'}});
-    const result = delivery ? await reconcileNotificationDelivery(db) : await processNotifications(db);
+    if (new URL(request.url).searchParams.get("quotes") === "1")
+      return NextResponse.json(await queueQuoteDeliveryAlerts(db), {
+        headers: { "Cache-Control": "no-store" },
+      });
+    const result = delivery
+      ? await reconcileNotificationDelivery(db)
+      : await processNotifications(db);
+    // Keep the regular mail cycle independent from staff correction notices.
+    if (delivery && result.enabled) {
+      try {
+        await queueCorrectionNotices(db);
+      } catch {
+        return NextResponse.json(
+          { ...result, correction_alerts_failed: true },
+          { status: 503, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+    }
     return NextResponse.json(result, {
       headers: { "Cache-Control": "no-store" },
     });
