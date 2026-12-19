@@ -2,7 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { getPool } from "@/lib/db";
 import { requireAdmin, adminIdentity } from "@/lib/admin-auth";
 import { sameOrigin } from "@/lib/directory-rfq";
-import { InputError, readSmallJson, textField } from "@/lib/onboarding";
+import {
+  InputError,
+  readSmallJson,
+  textField,
+  payloadHash,
+} from "@/lib/onboarding";
 import { refreshContactPages } from "@/lib/contact-refresh";
 import { addressCandidate } from "@/lib/address-review";
 export async function GET(request: NextRequest) {
@@ -50,8 +55,20 @@ export async function PATCH(request: NextRequest) {
         row.installer_id,
       ])
     ).rows[0];
+    const addressHash = payloadHash([
+      shop.street_address,
+      shop.city,
+      shop.state,
+      shop.zip_code,
+    ]);
     if (b.action === "locate") {
-      const location = await addressCandidate(shop);
+      const location = {
+        ...(await addressCandidate(shop)),
+        addressHash,
+        ...(shop.location_evidence?.owner_correction
+          ? { owner_correction: true }
+          : {}),
+      };
       await db.query(
         "UPDATE directory_data_review SET candidate=$1 WHERE id=$2",
         [JSON.stringify(location), row.id],
@@ -65,6 +82,7 @@ export async function PATCH(request: NextRequest) {
       const c = row.candidate;
       if (
         !c?.eligible ||
+        c.addressHash !== addressHash ||
         !Number.isFinite(c.lat) ||
         !Number.isFinite(c.lng) ||
         b.confirm_location !== true

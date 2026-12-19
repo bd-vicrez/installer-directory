@@ -46,7 +46,8 @@ export async function verifyClaim(pool: Pool, id: string, confirm: boolean) {
       await client.query(
         `SELECT v.*,c.installer_id,c.name,c.email,i.business_name,i.slug
       FROM directory_claim_verifications v JOIN directory_claims c ON c.id=v.claim_id
-      JOIN installers i ON i.id=c.installer_id WHERE v.id=$1 FOR UPDATE OF i,c,v`,
+      JOIN installers i ON i.id=c.installer_id WHERE v.id=$1
+      AND c.owner_grant_id IS NULL AND c.consent_version<>'owner-profile-v1' FOR UPDATE OF i,c,v`,
         [id],
       )
     ).rows[0];

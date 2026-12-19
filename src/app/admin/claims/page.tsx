@@ -1,4 +1,10 @@
 import ReviewQueue from "@/components/ReviewQueue";
+import ListingCorrectionReview from "@/components/ListingCorrectionReview";
 export default function Page() {
-  return <ReviewQueue kind="claims" />;
+  return (
+    <>
+      <ListingCorrectionReview />
+      <ReviewQueue kind="claims" />
+    </>
+  );
 }

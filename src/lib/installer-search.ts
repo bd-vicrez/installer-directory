@@ -122,6 +122,7 @@ export async function searchInstallers(
       SELECT counts.*, COALESCE((SELECT json_agg(shop) FROM (
         SELECT ${PUBLIC_INSTALLER_FIELDS.map((field) => "i." + field).join(",")},
           i.owner_details,i.owner_details_confirmed_at,i.owner_reconfirmed_at,
+          i.location_evidence->>'owner_correction'='true' AS owner_move,
           p.tier,p.distance,p.quote_available
         FROM page p JOIN installers i ON i.id=p.id ORDER BY ${ordering("p.")}
       ) shop),'[]'::json) AS installers FROM counts`,

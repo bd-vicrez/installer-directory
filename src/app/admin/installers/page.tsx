@@ -32,6 +32,43 @@ const EMPTY_FORM = {
 const STATUS_OPTIONS = ['active', 'removed'];
 const PAGE_SIZE = 50;
 
+function installerForm(inst: Installer) {
+  return {
+    business_name: inst.business_name || '',
+    street_address: inst.street_address || '',
+    city: inst.city || '',
+    state: inst.state || '',
+    zip_code: inst.zip_code || '',
+    phone: inst.phone || '',
+    email: inst.email || '',
+    website: inst.website || '',
+    install_capabilities: Array.isArray(inst.install_capabilities) ? inst.install_capabilities.join(', ') : (inst.install_capabilities || ''),
+    shop_type: inst.shop_type || '',
+    specialize_in: inst.specialize_in || '',
+    source: inst.source || '',
+    status: inst.status || 'active',
+  };
+}
+
+function editPayload(inst: Installer, form: typeof EMPTY_FORM) {
+  const initial = installerForm(inst);
+  const keys = (Object.keys(form) as (keyof typeof form)[])
+    .filter((key) => form[key] !== initial[key]);
+  if (!keys.length) throw new Error('Change at least one field before saving.');
+  const address = ['street_address', 'city', 'state', 'zip_code'] as const;
+  const compare = new Set<keyof Installer>(['status', 'business_name', ...keys]);
+  if (address.some((key) => compare.has(key))) {
+    for (const key of [...address, 'lat', 'lng'] as const) compare.add(key);
+  }
+  return {
+    ...Object.fromEntries(keys.map((key) => [key, form[key]])),
+    original: {
+      id: String(inst.id),
+      ...Object.fromEntries([...compare].map((key) => [key, inst[key]])),
+    },
+  };
+}
+
 export default function AdminInstallersPage() {
   const [data, setData] = useState<PaginatedResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -43,7 +80,8 @@ export default function AdminInstallersPage() {
   // Modal state
   const [modalMode, setModalMode] = useState<ModalMode>(null);
   const [form, setForm] = useState(EMPTY_FORM);
-  const [editId, setEditId] = useState<string | number | null>(null);
+  const [original, setOriginal] = useState<Installer | null>(null);
+  const [conflicts, setConflicts] = useState<Record<string, unknown> | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
 
@@ -74,7 +112,7 @@ export default function AdminInstallersPage() {
     if (statusFilter) params.set('status', statusFilter);
 
     try {
-      const res = await fetch(`/api/admin/installers?${params}`);
+      const res = await fetch(`/api/admin/installers?${params}`, { cache: 'no-store' });
       if (!res.ok) throw new Error('Failed to fetch');
       const json = await res.json();
       setData(json);
@@ -111,19 +149,25 @@ export default function AdminInstallersPage() {
     }
 
     try {
-      const url = modalMode === 'edit'
-        ? `/api/admin/installers/${editId}`
+      const editing = modalMode === 'edit' ? original : null;
+      if (modalMode === 'edit' && !editing) throw new Error('Reopen this listing before editing.');
+      const url = editing
+        ? `/api/admin/installers/${encodeURIComponent(String(editing.id))}`
         : '/api/admin/installers';
-      const method = modalMode === 'edit' ? 'PUT' : 'POST';
+      const method = editing ? 'PUT' : 'POST';
 
       const res = await fetch(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(form),
+        body: JSON.stringify(editing ? editPayload(editing, form) : form),
       });
 
       if (!res.ok) {
         const err = await res.json();
+        if (res.status === 409 && modalMode === 'edit') {
+          setConflicts(err.current || {});
+          void fetchInstallers();
+        }
         throw new Error(err.error || 'Save failed');
       }
 
@@ -183,50 +227,18 @@ export default function AdminInstallersPage() {
 
   function openCreate() {
     setForm(EMPTY_FORM);
-    setEditId(null);
+    setOriginal(null);
+    setConflicts(null);
     setFormError('');
     setModalMode('create');
   }
 
-  function openEdit(inst: Installer) {
-    setForm({
-      business_name: inst.business_name || '',
-      street_address: inst.street_address || '',
-      city: inst.city || '',
-      state: inst.state || '',
-      zip_code: inst.zip_code || '',
-      phone: inst.phone || '',
-      email: inst.email || '',
-      website: inst.website || '',
-      install_capabilities: Array.isArray(inst.install_capabilities) ? inst.install_capabilities.join(', ') : (inst.install_capabilities || ''),
-      shop_type: inst.shop_type || '',
-      specialize_in: inst.specialize_in || '',
-      source: inst.source || '',
-      status: inst.status || 'active',
-    });
-    setEditId(inst.id);
+  function openListing(inst: Installer, mode: 'edit' | 'view') {
+    setForm(installerForm(inst));
+    setOriginal(inst);
+    setConflicts(null);
     setFormError('');
-    setModalMode('edit');
-  }
-
-  function openView(inst: Installer) {
-    setForm({
-      business_name: inst.business_name || '',
-      street_address: inst.street_address || '',
-      city: inst.city || '',
-      state: inst.state || '',
-      zip_code: inst.zip_code || '',
-      phone: inst.phone || '',
-      email: inst.email || '',
-      website: inst.website || '',
-      install_capabilities: Array.isArray(inst.install_capabilities) ? inst.install_capabilities.join(', ') : (inst.install_capabilities || ''),
-      shop_type: inst.shop_type || '',
-      specialize_in: inst.specialize_in || '',
-      source: inst.source || '',
-      status: inst.status || 'active',
-    });
-    setEditId(inst.id);
-    setModalMode('view');
+    setModalMode(mode);
   }
 
   function toggleSelect(id: string | number) {
@@ -381,7 +393,7 @@ export default function AdminInstallersPage() {
                     <td
                       className="py-3 px-3 font-medium max-w-[200px] truncate cursor-pointer hover:underline"
                       style={{ color: '#e5e7eb' }}
-                      onClick={() => openView(inst)}
+                      onClick={() => openListing(inst, 'view')}
                     >
                       {inst.business_name}
                     </td>
@@ -421,7 +433,7 @@ export default function AdminInstallersPage() {
                     <td className="py-3 px-3 text-right">
                       <div className="flex items-center justify-end gap-1">
                         <button
-                          onClick={() => openEdit(inst)}
+                          onClick={() => openListing(inst, 'edit')}
                           className="p-1.5 rounded-lg hover:bg-gray-700 transition-colors text-gray-400 hover:text-blue-400"
                           title="Edit"
                         >
@@ -498,8 +510,19 @@ export default function AdminInstallersPage() {
 
             <div className="p-5 space-y-4">
               {formError && (
-                <div className="bg-red-500/10 border border-red-500/30 rounded-lg px-4 py-3 text-red-400 text-sm">
+                <div role="alert" className="bg-red-500/10 border border-red-500/30 rounded-lg px-4 py-3 text-red-400 text-sm">
                   {formError}
+                  {conflicts && (
+                    <ul className="mt-2 space-y-1 break-words">
+                      {Object.entries(conflicts).map(([key, current]) => (
+                        <li key={key}>
+                          <strong className="capitalize">{key.replaceAll('_', ' ')}</strong>
+                          {' '}changed from {String(original?.[key as keyof Installer] ?? '') || '(blank)'}
+                          {' '}to {String(current ?? '') || '(blank)'}.
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
               )}
 
@@ -564,7 +587,7 @@ export default function AdminInstallersPage() {
                 </button>
                 <button
                   onClick={handleSave}
-                  disabled={saving}
+                  disabled={saving || !!conflicts}
                   className="bg-vicrez-red hover:bg-vicrez-red-dark font-semibold px-5 py-2 rounded-lg text-sm transition-all disabled:opacity-50"
                   style={{ color: '#ffffff' }}
                 >

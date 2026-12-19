@@ -22,5 +22,13 @@
     "retainedId": "cmltx02fb004doqt43g4cfhmv",
     "reviewed": "2026-10-28",
     "basis": "Same business name, exact street address and Google place ID; imported duplicate of the retained business submission. Conflicting phone numbers are not used to overwrite submitted contact details."
+  },
+  {
+    "from": "astro-wraps-vehicle-wraps-houston-houston-texas",
+    "to": "astro-wraps-vehicle-wraps-houston-houston-tx",
+    "duplicateId": "cmmdyf9570096js04y46b929m",
+    "retainedId": "c4qe5y1l9detgwyns7rewurdl",
+    "reviewed": "2026-12-19",
+    "basis": "Same Google place ID, former address, phone and business website. The business website and Google confirm the move to Spring, TX. Retain the profile with the fuller service list."
   }
 ]

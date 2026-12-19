@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import ListingReconfirmation from "@/components/ListingReconfirmation";
 import ShopProjectsEditor from "@/components/ShopProjectsEditor";
 import OwnerDetailsFields from "@/components/OwnerDetailsFields";
+import OwnerListingCorrection from "@/components/OwnerListingCorrection";
 import OwnerQuoteChecklist from "@/components/OwnerQuoteChecklist";
 import { QUOTE_SUPPORT_EMAIL } from "@/lib/quote-contact";
 export default function OwnerPortal() {
@@ -74,8 +75,10 @@ export default function OwnerPortal() {
       setBusy(false);
     }
   }
-  const pending = data?.requests?.some((r: any) =>
-    ["pending", "needs_information", "verified"].includes(r.status),
+  const pending = data?.requests?.some(
+    (r: any) =>
+      r.consent_version === "owner-profile-v1" &&
+      ["pending", "needs_information", "verified"].includes(r.status),
   );
   return (
     <div className="space-y-6">
@@ -239,6 +242,13 @@ export default function OwnerPortal() {
               Sign out
             </button>
           </section>
+          <OwnerListingCorrection
+            key={data.shop.id}
+            snapshot={data.shop.snapshot}
+            hash={data.shop.snapshot_hash}
+            corrections={data.corrections}
+            onSaved={() => load()}
+          />
           {data.quote_setup && (
             <OwnerQuoteChecklist
               setup={data.quote_setup}
@@ -431,10 +441,18 @@ export default function OwnerPortal() {
               />
             </label>
             <p className="text-sm">
-              Include address, contact or ownership correction requests here.
-              Staff will verify these separately; they cannot be changed
-              directly through this form. Never include passwords or sensitive
-              documents.
+              Describe your services, hours or project changes here. Use the{" "}
+              <button
+                className="underline"
+                type="button"
+                onClick={() =>
+                  document.getElementById("listing-corrections")?.focus()
+                }
+              >
+                listing correction form
+              </button>{" "}
+              for your address, public phone or website. Never include
+              passwords or sensitive documents.
             </p>
             <label className="flex gap-2">
               <input

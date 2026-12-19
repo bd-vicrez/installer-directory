@@ -19,7 +19,7 @@ export default function Page() {
           {[
             [
               "Manage your shop",
-              "Already have reviewed owner access? Propose profile updates, submit project photos, or pause new inquiries while your shop is busy.",
+              "Already approved? Sign in with your business email to submit listing corrections or project photos for review, or pause new inquiries.",
               "/owner",
               "Owner sign-in",
             ],
@@ -31,7 +31,7 @@ export default function Page() {
             ],
             [
               "Claim or update a listing",
-              "Correct an existing listing, declare your services or submit shop details. We review ownership before publication.",
+              "First time here? Find your existing shop and request owner access. If you moved, search with your previous ZIP code. We verify ownership before granting access.",
               "/claim",
               "Find your listing",
             ],

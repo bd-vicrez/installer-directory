@@ -5,6 +5,7 @@ const links = [
   ["Find an Installer", "/"],
   ["How It Works", "/how-it-works"],
   ["For Shops", "/for-shops"],
+  ["Owner sign-in", "/owner"],
 ];
 export default function Header() {
   const [open, setOpen] = useState(false);
@@ -20,7 +21,7 @@ export default function Header() {
         </a>
         <nav
           aria-label="Main navigation"
-          className="hidden sm:flex items-center gap-5 text-sm font-medium"
+          className="hidden sm:flex items-center gap-3 md:gap-5 text-sm font-medium"
         >
           {links.map(([label, url]) => (
             <a key={url} className="py-3 hover:underline" href={url}>

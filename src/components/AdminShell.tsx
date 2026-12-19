@@ -32,7 +32,11 @@ const NAV_ITEMS = [
     href: "/admin/operations",
     icon: "M4 4h16v16H4z",
   },
-  { label: "Ownership requests", href: "/admin/claims", icon: "M4 4h16v16H4z" },
+  {
+    label: "Ownership & corrections",
+    href: "/admin/claims",
+    icon: "M4 4h16v16H4z",
+  },
   {
     label: "Data review pilot",
     href: "/admin/data-review",
@@ -78,6 +82,7 @@ export default function AdminLayout({
   const [authenticated, setAuthenticated] = useState<boolean | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [staffName, setStaffName] = useState("Admin");
+  const [correctionCount, setCorrectionCount] = useState<number | null>(null);
   const router = useRouter();
   const pathname = usePathname();
 
@@ -101,6 +106,32 @@ export default function AdminLayout({
       })
       .catch(() => router.push("/admin/login"));
   }, [isLoginPage, router]);
+
+  useEffect(() => {
+    if (!authenticated || isLoginPage || pathname === "/admin/claims") return;
+    const abort = new AbortController();
+    fetch("/api/admin/listing-corrections?count=1", {
+      cache: "no-store",
+      signal: abort.signal,
+    })
+      .then(async (r) => (r.ok ? (await r.json()).pending : null))
+      .then((count) => {
+        if (!abort.signal.aborted)
+          setCorrectionCount(Number.isInteger(count) ? count : null);
+      })
+      .catch(() => {
+        if (!abort.signal.aborted) setCorrectionCount(null);
+      });
+    return () => abort.abort();
+  }, [authenticated, isLoginPage, pathname]);
+
+  function navLabel(item: (typeof NAV_ITEMS)[number]) {
+    return item.href === "/admin/claims" &&
+      pathname !== item.href &&
+      correctionCount
+      ? item.label + " (" + correctionCount + " corrections pending)"
+      : item.label;
+  }
 
   async function handleLogout() {
     await fetch("/api/admin/auth", { method: "DELETE" });
@@ -159,7 +190,7 @@ export default function AdminLayout({
               className="p-3 border rounded-lg"
               onClick={() => setSidebarOpen(false)}
             >
-              {item.label}
+              {navLabel(item)}
             </Link>
           ))}
         </nav>
@@ -213,7 +244,7 @@ export default function AdminLayout({
                   />
                 </svg>
                 <span style={isActive ? {} : { color: "inherit" }}>
-                  {item.label}
+                  {navLabel(item)}
                 </span>
               </Link>
             );
