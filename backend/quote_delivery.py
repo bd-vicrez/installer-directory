@@ -154,6 +154,33 @@ def evidence_for(job, triggers, events):
             'event_id':chosen['id'],'occurred_at':chosen['attributes']['datetime'],'last_error':None}
 
 
+async def mailbox_events(client, connect, email, records, deadline):
+    # Read-only. Fetch once per inbox, even when two nearby requests use it.
+    profiles=await recipient_states([email],connect)
+    profile=profiles[email]['profile_id']
+    if not profile:raise ValueError('Profile not yet available')
+    since=datetime.fromtimestamp(min(epoch(job['created_at']) for job in records)-86400,timezone.utc).isoformat()
+    base='equals(profile_id,'+json.dumps(profile)+'),greater-or-equal(datetime,'+since+')'
+    params={'filter':base,'sort':'-datetime','page[size]':1000}
+    for attempt in range(2):
+        try:
+            r=await client.get(API+'events/',headers=headers(),params=params)
+            if r.status_code in (502,503,504) and not attempt and deadline-time.monotonic()>2:
+                await asyncio.sleep(0.25)
+                continue
+            r.raise_for_status()
+            break
+        except (httpx.TimeoutException,httpx.NetworkError):
+            if attempt or deadline-time.monotonic()<=2:raise
+            await asyncio.sleep(0.25)
+    data=r.json()
+    if not isinstance(data.get('data'),list) or data.get('links',{}).get('next'):raise ValueError('Incomplete delivery evidence')
+    events=data['data']
+    if any(e.get('relationships',{}).get('profile',{}).get('data',{}).get('id')!=profile for e in events):raise ValueError('Unexpected profile evidence')
+    triggers=[e for e in events if e.get('relationships',{}).get('metric',{}).get('data',{}).get('id')==TRIGGER_METRIC]
+    return triggers,events
+
+
 async def reconcile(connect):
     now=time.time();checked=0;ok=True
     with connect() as conn:
@@ -165,26 +192,27 @@ async def reconcile(connect):
           AND COALESCE(c.state,'open') NOT IN ('closed','withdrawn')
           AND o.accepted_at>datetime('now','-7 days') AND COALESCE(d.checked_at,0)<?
           ORDER BY COALESCE(d.checked_at,0),o.accepted_at LIMIT 3""",(now-90,))]
-    # Bounded work fits the operations worker's existing two-minute cadence.
-    async with httpx.AsyncClient(timeout=3) as client:
-        async def check(job):
+    # Leave time for SQLite and the endpoint's outer 16-second deadline.
+    groups={}
+    for job in jobs:
+        email=json.loads(job['payload'])['installer']['email'].strip().lower()
+        groups.setdefault(email,[]).append(job)
+    async with httpx.AsyncClient(timeout=5) as client:
+        async def check_mailbox(email,records):
+            nonlocal ok
+            try:
+                triggers,events=await asyncio.wait_for(
+                    mailbox_events(client,connect,email,records,time.monotonic()+14),timeout=14)
+            except (asyncio.TimeoutError,httpx.HTTPError,ValueError,KeyError,TypeError,AttributeError,RuntimeError):
+                triggers,events=None,None
+                ok=False
+            for job in records:
+                check(job,triggers,events)
+        def check(job,triggers,events):
             nonlocal checked,ok
-            email=json.loads(job['payload'])['installer']['email'].strip().lower()
             value={'state':'unconfirmed','last_error':'provider_evidence_unavailable'}
             try:
-                profiles=await recipient_states([email],connect)
-                profile=profiles[email]['profile_id']
-                if not profile:raise ValueError('Profile not yet available')
-                since=datetime.fromtimestamp(epoch(job['created_at'])-86400,timezone.utc).isoformat()
-                base='equals(profile_id,'+json.dumps(profile)+'),greater-or-equal(datetime,'+since+')'
-                # A properties filter requires one metric in Klaviyo. Fetch the
-                # complete bounded profile window and select metrics locally.
-                r=await client.get(API+'events/',headers=headers(),params={'filter':base,'sort':'-datetime','page[size]':1000})
-                r.raise_for_status();data=r.json()
-                if not isinstance(data.get('data'),list) or data.get('links',{}).get('next'):raise ValueError('Incomplete delivery evidence')
-                events=data['data']
-                if any(e.get('relationships',{}).get('profile',{}).get('data',{}).get('id')!=profile for e in events):raise ValueError('Unexpected profile evidence')
-                triggers=[e for e in events if e.get('relationships',{}).get('metric',{}).get('data',{}).get('id')==TRIGGER_METRIC]
+                if triggers is None:raise ValueError('Mailbox history unavailable')
                 value=evidence_for(job,triggers,events)
                 if value['last_error']=='trigger_evidence_unavailable':ok=False
             except (httpx.HTTPError,ValueError,KeyError,TypeError,AttributeError,RuntimeError):ok=False
@@ -200,7 +228,7 @@ async def reconcile(connect):
                   occurred_at=excluded.occurred_at,checked_at=excluded.checked_at,last_error=excluded.last_error''',
                   (job['id'],value['state'],value.get('event_id'),value.get('occurred_at'),time.time(),value.get('last_error')))
             checked+=1
-        await asyncio.gather(*(check(job) for job in jobs))
+        await asyncio.gather(*(check_mailbox(email,records) for email,records in groups.items()))
     with connect() as conn:
         conn.execute('INSERT INTO directory_delivery_monitor(id,checked_at,ok,error) VALUES(1,?,?,?) ON CONFLICT(id) DO UPDATE SET checked_at=excluded.checked_at,ok=excluded.ok,error=excluded.error',
                      (time.time(),int(ok),None if ok else 'provider_evidence_unavailable'))

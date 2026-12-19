@@ -153,6 +153,47 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(delivery.evidence_for(job,[trigger],[wrong])['state'],'unconfirmed')
         self.assertEqual(delivery.epoch('2026-11-06T01:00:00-05:00'),delivery.epoch('2026-11-06T06:00:00Z'))
 
+    async def test_monitor_shares_history_not_decisions_across_same_shop_requests(self):
+        for _ in range(2):
+            self.data={**self.data,'request_id':str(uuid.uuid4())}
+            saved,job,client=await self.customer_fixture();await client.aclose()
+        with rfq.connect() as conn:
+            ids=[r['id'] for r in conn.execute("SELECT id FROM directory_outbox WHERE kind='installer'")]
+        self.assertEqual(len(ids),2)
+        _,trigger,event=self.evidence()
+        link='https://installers.vicrez.com/shop-response#private'
+        trigger['relationships']={'metric':{'data':{'id':delivery.TRIGGER_METRIC}}}
+        trigger['attributes']['event_properties'].update({'$event_id':ids[0],'shop_response_url':link})
+        other=copy.deepcopy(trigger)
+        other['attributes']['event_properties'].update({'$event_id':ids[1],'shop_response_url':link+'2'})
+        event['attributes']['event_properties']['Recipient Email Address']=self.shop['email']
+        click=copy.deepcopy(event);click['relationships']['metric']['data']['id']='WCQK7G'
+        click['attributes']['event_properties'].update({'$event_id':delivery.MESSAGE+':send1:4','Bot Click':False,'URL':link})
+        events=[trigger,other,event,click]
+        for e in events:e['relationships']['profile']={'data':{'id':'test-profile'}}
+        def handler(request):
+            self.assertEqual(request.method,'GET')
+            return httpx.Response(200,json={'data':events})
+        with self.provider(handler),patch.object(delivery,'headers',return_value={}),patch.object(delivery,'mailbox_events',wraps=delivery.mailbox_events) as read:
+            result=await delivery.reconcile(rfq.connect)
+            self.assertTrue(result['provider_evidence_ok']);self.assertEqual(result['checked'],2)
+            self.assertEqual(read.await_count,1)
+        with rfq.connect() as conn:
+            self.assertEqual(dict(conn.execute("SELECT job_id,state FROM directory_delivery_checks")),{ids[0]:'delivered',ids[1]:'ambiguous'})
+
+    async def test_only_transient_event_reads_retry_once_and_rate_limits_are_respected(self):
+        saved,job,client=await self.customer_fixture();await client.aclose()
+        for status,count in [(503,2),(502,2),(504,2),(429,1),(403,1),('timeout',2)]:
+            calls=[]
+            def handler(request):
+                calls.append(request.method)
+                if status=='timeout':raise httpx.ReadTimeout('temporary',request=request)
+                return httpx.Response(status,json={})
+            with rfq.connect() as conn:conn.execute('UPDATE directory_delivery_checks SET checked_at=0')
+            with self.provider(handler),patch.object(delivery,'headers',return_value={}),patch.object(delivery.asyncio,'sleep',new=AsyncMock()):
+                result=await delivery.reconcile(rfq.connect)
+                self.assertFalse(result['provider_evidence_ok'])
+            self.assertEqual(calls,['GET']*count)
     async def test_monitor_preserves_evidence_on_outage_and_rejects_partial_or_wrong_profile_events(self):
         saved,job,client=await self.customer_fixture();await client.aclose()
         with rfq.connect() as conn:conn.execute('INSERT INTO directory_delivery_checks(job_id,state,event_id) VALUES(?,?,?)',(job['id'],'delivered','prior-evidence'))
