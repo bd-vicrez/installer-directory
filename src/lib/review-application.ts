@@ -42,6 +42,8 @@ export async function reviewApplication(
     let installerId = app.installer_id,
       slug = "";
     if (status === "approved") {
+      if (app.details?.mobile_service === true)
+        throw new InputError("Mobile listings require automated service-area verification. Never enter a street address to bypass this check.", 409);
       const loc = app.location_evidence;
       if (
         !loc?.eligible ||

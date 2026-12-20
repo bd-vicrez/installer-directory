@@ -155,6 +155,8 @@ export async function PATCH(request: NextRequest) {
           c.installer_id,
         ])
       ).rows[0];
+      if (moving && shop?.shop_type === "Mobile service area")
+        throw new InputError("Mobile listings cannot publish a street address. Verify the change to a storefront separately.", 409);
       if (correctionStale(c, shop, grant))
         throw new InputError(
           "The listing or owner access changed. Request a fresh submission.",

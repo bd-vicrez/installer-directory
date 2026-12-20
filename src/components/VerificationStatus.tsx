@@ -62,7 +62,7 @@ export default function VerificationStatus({
       )}
       <p className="text-sm">
         {kind === "applications"
-          ? "New submissions are reviewed before older retries. Approval requires corroborated business identity, public address and advertised services. Unverified shops stay held."
+          ? "New submissions come first. The agent checks identity, published services and a storefront or mobile service area. After two unchanged reviews, staff can review the case while weekly checks continue."
           : "Owner access requires a verified business contact and explicit confirmation through a private email link. Conflicting claims, unrelated contacts and expired proof stay with staff. Requested public edits require a separate review."}
       </p>
       {data?.metrics && (

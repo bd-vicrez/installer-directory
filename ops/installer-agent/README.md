@@ -19,7 +19,7 @@ installer acquisition remain separate workflows.
   integration credentials and the existing operations-worker secret.
 - Uses the existing `claude-haiku-4-5-20251001` model. Maximum 3 application and 2 ownership
   attempts per run, 20 combined per UTC day, four public pages per case, and 6
-  customer messages per run. Unchanged information requests are rechecked daily.
+  customer messages per run. Two unchanged reviews move the case to staff with a weekly evidence recheck.
 - The model selects numbered source passages; the server supplies their exact quotations. Invalid citations get at most one retry, with the evidence gates unchanged. Thus 20 research attempts permit at most 40 AI calls per day. Provider errors preserve the current application status and retry hourly. Never-reviewed submissions precede retries; retries are ordered by oldest actual review. Paint/bodywork and performance categories have explicit evidence rules.
 - No local PC or OpenClaw session is required for scheduled runs.
 - Admin visibility: `/admin/actions`, `/admin/applications`, `/admin/inquiries`,
@@ -28,16 +28,35 @@ installer acquisition remain separate workflows.
 
 ## Decision policy
 
-Approval requires listing consent, matching public business name/phone/website,
-Google operational status, a full geocoded address corroborated on both public
-business sources, advertised services matching the application, no duplicate,
-and a Claude evidence review with quotes that are checked against fetched pages.
-Any failed gate holds the application for information. An exact already-listed
-business is closed as a duplicate and the applicant receives its existing link.
-The model cannot execute tools or override missing deterministic evidence.
-When a named service is selected alongside an empty "Other" checkbox, only the
-verified named category is published. A described additional service still
-requires evidence; no unspecified service is invented.
+The worker requires consent, a matching operational business, corroborated
+phone, website and name, and an evidence review with validated quotations.
+Storefronts need a matching geocode, public address and unit where supplied.
+Mobile applicants explicitly choose a city-only listing. They need a Google
+service-area match and public mobile service evidence for that city. Never
+supply a private address, ZIP, coordinates or directions for them.
+
+Only requested categories supported by both the business pages and evidence
+review are listed. Other categories remain in the original form and review
+record. A distinct location is checked independently. The agent closes exact
+existing listings and well-evidenced unrelated assessment sites. Missing
+evidence, a failed provider, unproven contact or a similar name cannot cause a
+rejection. Related forms retain their separate histories and applicant emails.
+After two unchanged holds the staff deadline stays separate from the weekly
+evidence check. Updated applicant details can trigger an earlier check.
+An explicit staff takeover or pause blocks automated publication.
+
+During each live run the agent searches B2B for new requester comments using
+an overlapping watermark. A single matching reference, requester email and
+public inbound reply are required. Store only ticket identifiers, timestamp
+and a permitted service page on the same business domain. Never import
+attachments, claim authority or secret links. Replays are ignored. The agent
+does not send Zendesk replies for this workflow. The existing delivery queue
+handles decisions and holds locally failed recipients without removing
+provider suppressions. The Operations page shows the prior UTC day's totals
+and current exceptions. At or after 14:00 UTC one digest per reporting day
+goes to the designated reviewer. A late independent check creates a separate
+rate-limited alert. On failure check installer-support-sync, installer-decisions
+and the verification-watchdog records and the timer journal.
 
 Public pages are untrusted. The fetcher pins a public DNS address, checks TLS,
 rejects private/shared hosts, and allows only same-host redirects and a bounded

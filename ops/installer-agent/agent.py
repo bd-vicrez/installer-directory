@@ -9,6 +9,8 @@ from psycopg2.extras import RealDictCursor, Json
 from rules import ACTOR, POLICY, fingerprint, phone, host, decide, group_inquiries, utc
 from evidence import gather, EvidenceUnavailable
 import contact_health
+import resolution
+from rules import mobile
 import claims
 
 ROOT=Path(os.environ.get('INSTALLER_AGENT_HOME','/root/installer-operations/agent'))
@@ -31,16 +33,22 @@ def connect(cfg):
 def duplicate_rows(q,a):
  q.execute("""SELECT id,business_name,slug,phone,website,street_address,city,state,zip_code FROM installers WHERE status='active' AND
  ((right(regexp_replace(phone,'[^0-9]','','g'),10)=%s AND length(%s)=10) OR
- (lower(business_name)=lower(%s) AND state=%s) OR
- (lower(street_address)=lower(%s) AND lower(city)=lower(%s) AND state=%s)) LIMIT 30""",
- (phone(a['phone']),phone(a['phone']),a['business_name'],a['state'],a['street_address'],a['city'],a['state']))
- return [dict(x) for x in q.fetchall()]
+ (lower(city)=lower(%s) AND state=%s))""",(phone(a['phone']),phone(a['phone']),a['city'],a['state']))
+ return resolution.duplicate_candidates(a,[dict(x) for x in q.fetchall()])
 def public_decision(d):
- if d['status']=='approved':return 'Your directory listing is approved for these verified service categories: '+', '.join(d['approved_capabilities'])+'. Listing approval does not grant account ownership or wholesale dealer access.'
+ if d['status']=='approved':
+  labels={'ppf':'paint protection film','vinyl-wrap':'vinyl wraps','wheels-tires':'wheels and tires','paint-bodywork':'paint and bodywork','body-kits':'body kits','window-tint':'window tint','performance':'performance'}
+  names=lambda keys:', '.join(labels.get(k,k) for k in keys)
+  text='We approved your '+('mobile service area' if d.get('mobile_service') else 'shop')+' listing for '+names(d['approved_capabilities'])+'.'
+  if d.get('held_capabilities'):text+=' We held '+names(d['held_capabilities'])+'. Reply with your service pages and reference to request review.'
+  return text+' Owner access and quote routing require separate verification.'
+ if d['reason']=='outside_installer_scope':return 'The supplied website describes an assessment platform. We could not verify an automotive installation business. Reply with your reference and official installation service page to request a new review.'
+ if d['reason']=='related_application':return 'We found another application for this location. Staff will compare both records. You do not need to submit another form.'
  if d['reason']=='already_listed':return 'Your business already has a listing: https://installers.vicrez.com/installer/'+d['duplicate']['slug']+'. We have closed this duplicate application. Use the listing correction or claim option on that page if information needs updating.'
  if d['reason']=='possible_duplicate':return 'We found a possible existing listing. Please reply with this application reference and confirm whether this is a new location or a correction to an existing business listing.'
+ if d.get('mobile_service'):return 'Please confirm your service city and provide an official page showing your mobile installation services and business contact. Do not send a private street address.'
  missing=set(d.get('missing',[]));parts=[]
- if missing & {'public_business_address','google_address_match','geocoded_full_address','ai_evidence_review'}:parts.append('confirm a publicly listed business address; if you operate a mobile service, tell us which address may be shown publicly')
+ if missing & {'public_business_address','google_address_match','geocoded_full_address','ai_evidence_review'}:parts.append('confirm a public shop address or choose mobile service on your private status page')
  if missing & {'business_name_on_website','business_phone_on_website','google_business_match','google_phone_match','google_website_match'}:parts.append('send an official business website or business-profile link showing the current name and phone')
  if missing & {'services_on_website','ai_evidence_review'}:parts.append('confirm the installation services you currently offer, with a service-page link')
  return ('Please reply with this application reference and '+('; '.join(parts) or 'provide current business details so we can finish verification')+'.')[:500]
@@ -58,7 +66,7 @@ class Agent:
   if not r.ok:raise RuntimeError('inquiry_service_http_'+str(r.status_code))
   return r.json()
  def zd(self,method,path,**kw):
-  r=requests.request(method,'https://'+self.cfg['zendesk_subdomain']+'.zendesk.com/api/v2/'+path,auth=(self.cfg['zendesk_email']+'/token',self.cfg['zendesk_token']),timeout=40,**kw)
+  r=requests.request(method,'https://'+self.cfg['zendesk_subdomain']+'.zendesk.com/api/v2/'+path,auth=(self.cfg['zendesk_email']+'/token',self.cfg['zendesk_token']),timeout=kw.pop('timeout',40),**kw)
   return r
  def case(self,key):
   rows=self.query('SELECT * FROM directory_automation_cases WHERE task_key=%s',(key,));return rows[0] if rows else None
@@ -68,7 +76,7 @@ class Agent:
  def save_case(self,q,kind,rid,state,step,due,fp='',ev=None,ticket=None,paused=False):
   key=kind+':'+str(rid)
   q.execute("""INSERT INTO directory_automation_cases(task_key,kind,record_id,owner_name,escalation_owner,state,next_step,next_check_at,fingerprint,evidence,zendesk_ticket_id,paused)
-   VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(task_key) DO UPDATE SET state=EXCLUDED.state,next_step=EXCLUDED.next_step,next_check_at=EXCLUDED.next_check_at,fingerprint=EXCLUDED.fingerprint,evidence=EXCLUDED.evidence,zendesk_ticket_id=COALESCE(EXCLUDED.zendesk_ticket_id,directory_automation_cases.zendesk_ticket_id),paused=EXCLUDED.paused,escalation_owner=EXCLUDED.escalation_owner,updated_at=NOW()""",
+   VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(task_key) DO UPDATE SET state=EXCLUDED.state,next_step=EXCLUDED.next_step,next_check_at=EXCLUDED.next_check_at,fingerprint=EXCLUDED.fingerprint,evidence=(CASE WHEN directory_automation_cases.evidence?'reply' THEN jsonb_build_object('reply',directory_automation_cases.evidence->'reply') ELSE '{}'::jsonb END)||EXCLUDED.evidence,zendesk_ticket_id=COALESCE(EXCLUDED.zendesk_ticket_id,directory_automation_cases.zendesk_ticket_id),paused=EXCLUDED.paused,escalation_owner=EXCLUDED.escalation_owner,updated_at=NOW()""",
    (key,kind,str(rid),ACTOR,self.cfg['owner_name'],state,step,due,fp,Json(ev or {}),ticket,paused))
  def assign(self,q,kind,rid,step,due,workflow='waiting'):
   key=kind+':'+str(rid);note=(f'Automated owner: {ACTOR}. Staff escalation owner: {self.cfg["owner_name"]} ({self.cfg["owner_email"]}). Next step: '+step)[:1500]
@@ -85,20 +93,25 @@ class Agent:
    LEFT JOIN directory_action_assignments x ON x.task_key='application:'||a.id
    WHERE a.status IN ('pending','needs_information') AND (a.reviewer='' OR a.reviewer=%s)
     AND (x.actor IS NULL OR x.actor=%s) AND x.assigned_to IS NULL AND NOT COALESCE(c.paused,false)
-   ORDER BY (c.task_key IS NULL) DESC,c.updated_at NULLS FIRST,a.submitted_at LIMIT 500""",(ACTOR,ACTOR))
+   ORDER BY (c.task_key IS NULL) DESC,(c.next_check_at<=NOW()) DESC,c.next_check_at NULLS FIRST,a.submitted_at LIMIT 500""",(ACTOR,ACTOR))
   used=self.query("SELECT count(*) AS n FROM directory_automation_attempts WHERE created_at>=date_trunc('day',NOW())")[0]['n'];reviewed=0
   for a in apps:
    key='application:'+a['id'];prior=self.case(key);fp=fingerprint(a)
-   if self.human_owned(key) or (a['reviewer'] and a['reviewer']!=ACTOR) or (prior and prior['paused']):continue
+   if self.human_owned(key) or (a['reviewer'] and a['reviewer']!=ACTOR) or (prior and (prior['paused'] or prior['owner_name']!=ACTOR)):continue
    if prior and prior['fingerprint']==fp and prior['next_check_at']>now():continue
+   reply=((prior or {}).get('evidence') or {}).get('reply') or {}
+   a['_support_page']=reply.get('service_page')
+   a['_reply_version']=reply.get('comment')
    if reviewed>=max(1,(self.cfg['max_applications_per_run']+1)//2) or used>=self.cfg['max_ai_reviews_per_day']:break
    reviewed+=1;used+=1
    if self.live:self.query('INSERT INTO directory_automation_attempts(application_id) VALUES(%s)',(a['id'],))
    with self.db:
-    with self.db.cursor(cursor_factory=RealDictCursor) as q:dupes=duplicate_rows(q,a)
+    with self.db.cursor(cursor_factory=RealDictCursor) as q:
+     dupes=duplicate_rows(q,a);peers=resolution.siblings(q,a)
    try:
-    ev={'checked_at':now().isoformat(),'duplicates':dupes} if dupes else gather(a,self.cfg)
-    decision=decide(a,ev,dupes)
+    older=resolution.older_copy(a,peers)
+    ev={'checked_at':now().isoformat(),'duplicates':dupes} if dupes or older else gather(a,self.cfg)
+    decision=resolution.evaluate(a,ev,dupes,peers)
     item={'reference':a['application_id'],'business':a['business_name'],'decision':decision,'public_message':public_decision(decision)}
     if self.live:item['result']=self.commit_application(a,fp,ev,decision)
     self.report['applications'].append(item)
@@ -125,30 +138,47 @@ class Agent:
     if not fresh or fresh['status']!=a['status'] or fingerprint(fresh)!=fp or (fresh['reviewer'] and fresh['reviewer']!=ACTOR):return 'changed_during_review'
     # Block concurrent listing inserts while rechecking identity and inserting.
     q.execute('LOCK TABLE installers IN SHARE ROW EXCLUSIVE MODE')
-    d=decide(fresh,ev,duplicate_rows(q,fresh));message=public_decision(d)
+    peers=resolution.siblings(q,fresh)
+    d=resolution.evaluate(fresh,ev,duplicate_rows(q,fresh),peers)
+    message=public_decision(d)
+    # Don't re-mail changing internal check lists to a waiting shop.
+    if fresh['status']==d['status']=='needs_information' and fresh.get('public_message'):
+     message=fresh['public_message']
     q.execute('SELECT * FROM directory_action_assignments WHERE task_key=%s FOR UPDATE',('application:'+a['id'],));assignment=q.fetchone()
     if assignment and (assignment['actor']!=ACTOR or assignment['assigned_to']):return 'human_took_ownership'
-    q.execute('SELECT paused FROM directory_automation_cases WHERE task_key=%s FOR UPDATE',('application:'+a['id'],));case=q.fetchone()
-    if case and case['paused']:return 'automation_paused'
+    q.execute('SELECT * FROM directory_automation_cases WHERE task_key=%s FOR UPDATE',('application:'+a['id'],));case=q.fetchone()
+    if case and (case['paused'] or case['owner_name']!=ACTOR):return 'automation_paused'
+    if fresh.get('installer_id'):return 'existing_installer_link'
+    if '_reply_version' in a and a['_reply_version']!=(((case or {}).get('evidence') or {}).get('reply') or {}).get('comment'):return 'new_support_reply'
+    if d['status']=='approved' and not ev.get('pages'):return 'empty_evidence'
+    if ev.get('checked_at') and not -60<=(now()-utc(ev['checked_at'])).total_seconds()<86400:return 'stale_evidence'
     q.execute('INSERT INTO directory_automation_reviews(application_id,input_fingerprint,decision,evidence) VALUES(%s,%s,%s,%s) RETURNING id',(a['id'],fp,Json(d),Json(ev)));review_id=str(q.fetchone()['id'])
     note=(f'{ACTOR}; policy {POLICY}; decision {d["reason"]}. Evidence review {review_id}. '+('Missing: '+', '.join(d.get('missing',[]))+'. ' if d.get('missing') else '')+'Sources: '+'; '.join(p['url'] for p in ev.get('pages',[]))+('. '+ev.get('place',{}).get('googleMapsUri','') if ev.get('place') else ''))[:1500]
     installer_id=fresh.get('installer_id');slug=None
     if d['status']=='approved':
-     loc=ev['location'];installer_id=str(uuid.uuid4());slug=re.sub('[^a-z0-9]+','-','-'.join([a['business_name'],a['city'],a['state']]).lower()).strip('-')+'-'+installer_id[:8]
+     loc={'mobile_service':True,'city':fresh['city'],'state':fresh['state'],'source':'Verified service area','lat':None,'lng':None} if mobile(fresh) else ev['location'];installer_id=str(uuid.uuid4());slug=re.sub('[^a-z0-9]+','-','-'.join([a['business_name'],a['city'],a['state']]).lower()).strip('-')+'-'+installer_id[:8]
      # Public identity does not prove the applicant controls a business inbox.
      # Inquiry activation remains in the existing verified-contact/owner workflow.
      routing=False
-     q.execute("""INSERT INTO installers(id,legacy_id,business_name,slug,street_address,city,state,zip_code,phone,email,website,install_capabilities,source,status,date_added,updated_at,lat,lng,location_evidence,routing_email,quote_routing_enabled,quote_routing_basis,service_source)
-      VALUES(%s,nextval('directory_installer_number')::text,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'[Installer Application]','active',NOW()::text,NOW(),%s,%s,%s,%s,%s,%s,%s)""",
-      (installer_id,a['business_name'],slug,a['street_address'],a['city'],a['state'],a['zip_code'],a['phone'],a['email'],a['website'],d['approved_capabilities'],loc['lat'],loc['lng'],Json(loc),a['email'] if routing else None,routing,None,'Application; AI review of public business identity and advertised services'))
+     q.execute("""INSERT INTO installers(id,legacy_id,business_name,slug,street_address,city,state,zip_code,phone,email,website,install_capabilities,source,status,date_added,updated_at,lat,lng,location_evidence,routing_email,quote_routing_enabled,quote_routing_basis,service_source,shop_type)
+      VALUES(%s,nextval('directory_installer_number')::text,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'[Installer Application]','active',NOW()::text,NOW(),%s,%s,%s,%s,%s,%s,%s,%s)""",
+      (installer_id,fresh['business_name'],slug,'' if mobile(fresh) else fresh['street_address'].strip(' ,'),fresh['city'],fresh['state'],'' if mobile(fresh) else fresh['zip_code'],fresh['phone'],fresh['email'],fresh['website'],d['approved_capabilities'],loc['lat'],loc['lng'],Json(loc),None,routing,None,'Application; AI review of public business identity and advertised services','Mobile service area' if mobile(fresh) else ''))
     changed=fresh['status']!=d['status'] or fresh['public_message']!=message
     q.execute("""UPDATE applications SET status=%s,reviewer=%s,review_note=%s,public_message=%s,reviewed_at=CASE WHEN %s THEN NOW() ELSE reviewed_at END,installer_id=%s,location_evidence=COALESCE(%s,location_evidence),location_confirmed_at=CASE WHEN %s='approved' THEN NOW() ELSE location_confirmed_at END WHERE id=%s""",
      (d['status'],ACTOR,note,message,changed,installer_id,Json(ev['location']) if ev.get('location') else None,d['status'],a['id']))
     q.execute("INSERT INTO directory_review_audit(kind,record_id,actor,action,note,before_data,after_data) VALUES('application',%s,%s,%s,%s,%s,%s)",(a['id'],ACTOR,d['status'],note,Json({'status':fresh['status'],'installer_id':fresh['installer_id']}),Json({'status':d['status'],'installer_id':installer_id,'slug':slug,'evidence_review_id':review_id,'public_message':message})))
-    step='Review complete; applicant notification queued through the existing operations worker.' if d['status']!='needs_information' else 'Await the applicant response at b2bsupport@vicrezcom.zendesk.com; recheck public evidence in 24 hours. '+message
-    due=now()+timedelta(hours=24)
-    self.save_case(q,'application',a['id'],d['status'],step,due,fp,{'review_id':review_id,'decision':d})
-    if d['status']=='needs_information':self.assign(q,'application',a['id'],step,due)
+    if changed:
+     q.execute("""UPDATE directory_notifications n SET state='held',last_error='Prior delivery failure. Review the existing hold before further contact.',updated_at=NOW()
+      WHERE n.kind='application' AND n.record_id=%s AND n.state='pending' AND n.outcome=%s
+       AND EXISTS(SELECT 1 FROM directory_notifications p WHERE lower(p.recipient)=lower(n.recipient)
+        AND p.state IN ('failed','not_delivered','uncertain','held'))""",(a['id'],d['status']))
+    step,due,staff=resolution.next_review(q,fresh,fp,d,case,peers)
+    info={'review_id':review_id,'decision':d,'related':[x['application_id'] for x in peers]}
+    self.save_case(q,'application',a['id'],'staff_attention' if staff else d['status'],step,due,fp,info)
+    if d['status']=='needs_information':
+     deadline=now()+timedelta(days=2) if staff else due
+     if staff and assignment and case and case['state']=='staff_attention' and assignment['due_at']:deadline=min(deadline,assignment['due_at'])
+     self.assign(q,'application',a['id'],step,deadline,'open' if staff else 'waiting')
     return {'status':d['status'],'installer_id':installer_id,'slug':slug,'notification_changed':changed}
  def current_requests(self):
   data=self.rfq('requests');rows=data['requests'];index={r['submission_id']:r for r in rows}
@@ -377,7 +407,18 @@ class Agent:
     except Exception as e:
      self.db.rollback();self.report['errors'].append({'check':'contact_health','error':type(e).__name__})
      if self.live:self.query("INSERT INTO directory_operation_runs(name,ok,details) VALUES('contact-health',false,%s) ON CONFLICT(name) DO UPDATE SET checked_at=NOW(),ok=false,details=EXCLUDED.details",(Json({'error':type(e).__name__,'owner':self.cfg['owner_name']}),))
-   self.applications();claims.run(self);self.verification_health()
+   if self.live:
+    try:self.report['support']=resolution.sync(self)
+    except Exception as e:
+     self.db.rollback();self.report['errors'].append({'check':'installer-support-sync','error':type(e).__name__})
+     # Retain the last successful search watermark for the next retry.
+     self.query("UPDATE directory_operation_runs SET ok=false WHERE name='installer-support-sync'")
+   self.applications();claims.run(self)
+   if self.live:
+    try:self.report['summary']=resolution.summary(self)
+    except Exception as e:
+     self.db.rollback();self.report['errors'].append({'check':'installer-decisions','error':type(e).__name__})
+   self.verification_health()
    if not verification_only:self.inquiries();self.dispatch();self.health()
   finally:self.query('SELECT pg_advisory_unlock(19327,1)')
   self.report['finished_at']=now().isoformat();atomic(ROOT/'state'/(('verification-latest.json' if verification_only else 'latest.json') if self.live else 'dry-run.json'),self.report)

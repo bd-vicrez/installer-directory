@@ -277,13 +277,18 @@ export default function ReviewQueue({
               </p>
             </div>
             {row.automation && <section className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm" aria-label="Automated review"><p className="font-semibold">Agent: {row.automation.state.replaceAll('_',' ')}</p><p>{row.automation.next_step}</p>
+              {row.automation.ticket && /^\d+$/.test(String(row.automation.ticket)) && <a className="font-semibold underline" href={"https://vicrezcom.zendesk.com/agent/tickets/"+row.automation.ticket} target="_blank" rel="noopener noreferrer">B2B reply #{row.automation.ticket}</a>}
+              {!!row.automation.related?.length && <p>Related applications · {row.automation.related.join(", ")}</p>}
+              {!!row.automation.approved_services?.length && <p>Approved services · {serviceLabels(row.automation.approved_services).join(", ")}</p>}
+              {!!row.automation.held_services?.length && <p>Awaiting service evidence · {serviceLabels(row.automation.held_services).join(", ")}</p>}
+              {row.automation.state==="staff_attention" && !row.automation.paused && <p className="font-semibold">Review the evidence or take ownership to pause automatic checks.</p>}
               {row.automation.paused && row.automation.reason==="ownership_conflict" &&
                 <p className="font-semibold">Keep access on hold. Check existing grants and competing claims, then verify authority through an independent business contact.</p>}
               {row.automation.paused && !row.automation.recheck && row.automation.reason==="business_contact_not_corroborated" &&
                 <p>Check the shop’s established contact information. The claimant can submit supporting evidence through their private status link.</p>}
               {row.automation.paused && !row.automation.recheck && row.automation.missing?.length>0 &&
                 <p>Missing evidence · {row.automation.missing.map((m:string)=>m.replaceAll("_"," ")).join(", ")}</p>}
-              {row.automation.recheck && <p>Public evidence rechecked {new Date(row.automation.recheck.checked_at).toLocaleDateString()}. No verification email or access grant was issued by this check.</p>}<p className="mt-1 text-slate-600">Last review: {new Date(row.automation.updated_at).toLocaleString()}{row.automation.paused?' · Waiting for staff review':' · Next check: '+new Date(row.automation.next_check_at).toLocaleString()}</p></section>}
+              {row.automation.recheck && <p>Public evidence rechecked {new Date(row.automation.recheck.checked_at).toLocaleDateString()}. No verification email or access grant was issued by this check.</p>}<p className="mt-1 text-slate-600">Last review: {new Date(row.automation.updated_at).toLocaleString()}{["approved","rejected","verified","resolved"].includes(row.status) ? "" : row.automation.paused?' · Waiting for staff review':' · Next check: '+new Date(row.automation.next_check_at).toLocaleString()}</p></section>}
             {kind === "applications" && (
               <>
                 {row.details?.applicant_update && (
@@ -329,7 +334,7 @@ export default function ReviewQueue({
                     ? "Applicant opted in; verify contact before enabling"
                     : "Listing only — inquiry delivery stays off"}
                 </p>
-                <p>
+                {row.details?.mobile_service ? <p>Mobile service · city only. Verify travel area and services. No storefront or map pin will be published.</p> : <p>
                   <strong>Address match:</strong>{" "}
                   {row.location_evidence?.formatted_address ||
                     "Lookup required"}
@@ -354,7 +359,7 @@ export default function ReviewQueue({
                       </a>
                     </>
                   )}
-                </p>
+                </p>}
                 <p>
                   <strong>Possible duplicates:</strong>{" "}
                   {row.duplicate_candidates?.length || 0} phone/address matches.
@@ -367,9 +372,10 @@ export default function ReviewQueue({
                     {[
                       String(d.note ?? row.review_note ?? "").trim().length <
                         10 && "review note",
-                      !row.location_evidence?.eligible &&
+                      row.details?.mobile_service && "automated service area verification",
+                      !row.details?.mobile_service && !row.location_evidence?.eligible &&
                         "eligible address match",
-                      d.confirm_location !== true && "address confirmation",
+                      !row.details?.mobile_service && d.confirm_location !== true && "address confirmation",
                       d.confirm_identity !== true &&
                         "business authority confirmation",
                       d.confirm_duplicates !== true && "duplicate review",
@@ -499,6 +505,7 @@ export default function ReviewQueue({
             )}
             {kind === "applications" ? (
               <>
+                {row.details?.mobile_service ? <p>Service area verification runs automatically. Ask for a public service page if more evidence is needed.</p> : <>
                 <details>
                   <summary>Correct pending application address</summary>
                   <div className="space-y-3 my-3">
@@ -545,7 +552,7 @@ export default function ReviewQueue({
                 {check(
                   "confirm_location",
                   "I checked the matching full street address and map location.",
-                )}
+                )}</>}
                 {check(
                   "confirm_identity",
                   "I verified this business and the applicant’s authority through an independent business-controlled channel.",

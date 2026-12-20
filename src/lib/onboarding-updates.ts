@@ -69,5 +69,7 @@ export function applicantChanges(body: any, kind: string) {
         "Supply the current business website or social profile.",
       );
   }
-  return { note, evidence_url, changes };
+  if (body.mobile_service !== undefined && (kind !== "application" || body.mobile_service !== true))
+    throw new InputError("Choose the mobile service option only for a listing application.");
+  return { note, evidence_url, changes, ...(body.mobile_service ? { mobile_service: true } : {}) };
 }

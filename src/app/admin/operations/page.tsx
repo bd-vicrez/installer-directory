@@ -34,6 +34,15 @@ export default function OperationsPage() {
       <VerificationStatus kind="claims" />
       {data && (
         <>
+          {data.runs.filter((r: any) => r.name === "installer-decisions").map(({ details: d }: any) => (
+            <section key={d.period} className="card p-5 space-y-3">
+              <h2 className="font-bold">Shop decisions · {d.period} UTC</h2>
+              <p>{d.approved} approved · {d.rejected} declined</p>
+              <p><a className="underline" href="/admin/applications">{d.open} open applications</a> · {d.staff} need staff review · {d.delivery_flags} delivery exceptions</p>
+              <p><a className="underline" href="/admin/claims">{d.claims} open ownership requests</a> · {d.overdue} overdue holds</p>
+              {d.watchdog_late && <p role="alert">Independent verification monitoring needs attention.</p>}
+            </section>
+          ))}
           <section className="card p-5 space-y-3">
             <h2 className="font-bold">Notification service</h2>
             <p>
@@ -53,7 +62,7 @@ export default function OperationsPage() {
                 {!r.ok
                   ? "Needs attention"
                   : Date.now() - new Date(r.checked_at).getTime() >
-                      (r.name === "installer-verification"
+                      (["installer-verification", "installer-support-sync", "installer-decisions"].includes(r.name)
                         ? 2 * 3600000
                         : [
                               "backup",

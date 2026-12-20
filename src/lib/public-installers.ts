@@ -71,7 +71,7 @@ export function toPublicInstaller(row: Record<string, any>): PublicInstaller {
       row.distance == null || !usableShopLocation(row)
         ? null
         : Math.round(Number(row.distance) * 10) / 10,
-    location_note: usableShopLocation(row)
+    location_note: row.shop_type === "Mobile service area" ? "Mobile installation · confirm travel area with the shop" : usableShopLocation(row)
       ? ""
       : "City listing · exact location needs confirmation",
     parts_policy:
