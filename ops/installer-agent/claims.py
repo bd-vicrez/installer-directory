@@ -56,7 +56,18 @@ def commit(agent,c,ev,d):
    q.execute('SELECT * FROM directory_action_assignments WHERE task_key=%s FOR UPDATE',(key,));assignment=q.fetchone()
    q.execute('SELECT * FROM directory_automation_cases WHERE task_key=%s FOR UPDATE',(key,));case=q.fetchone()
    if not fresh or fresh['status'] not in ('pending','needs_information') or fingerprint(fresh)!=fp or (fresh['reviewer'] and fresh['reviewer']!=ACTOR) or (assignment and (assignment['actor']!=ACTOR or assignment['assigned_to'])) or (case and case['paused']):return 'changed_or_human_owned'
+   if (fresh['email']!=c['email'] or fresh['relationship']!=c['relationship']
+       or fresh['consent_at']!=c['consent_at'] or fresh['consent_version']!=c['consent_version']
+       or (case and case['owner_name']!=ACTOR)):return 'changed_or_human_owned'
    if fresh['ownership_conflict']:d={'state':'staff_attention','reason':'ownership_conflict'}
+   elif d.get('state')=='awaiting_business_confirmation':
+    # Do not trust a cached or caller-supplied "ready" flag. Re-evaluate
+    # all evidence on the locked record before creating a proof.
+    d=decide(fresh,ev)
+    if d['state']=='awaiting_business_confirmation':
+     q.execute("""SELECT 1 FROM directory_notifications WHERE lower(recipient)=lower(%s)
+       AND state IN ('held','not_delivered','uncertain','failed') LIMIT 1""",(fresh['email'],))
+     if q.fetchone():d={'state':'staff_attention','reason':'delivery_hold'}
    # Existing proof is never silently resent. Expiry and changed inputs need staff review.
    q.execute('SELECT id,expires_at,consumed_at,cancelled_at,created_at FROM directory_claim_verifications WHERE claim_id=%s ORDER BY created_at DESC,id DESC LIMIT 1',(c['id'],));prior=q.fetchone()
    recovery=None
@@ -83,6 +94,11 @@ def commit(agent,c,ev,d):
    note=('Automated ownership review: '+d['reason']+'. Missing: '+', '.join(d.get('missing',[])))[:1500]
    changed=fresh['status']!='needs_information' or fresh['public_message']!=message
    q.execute("UPDATE directory_claims SET status='needs_information',reviewer=%s,review_note=%s,public_message=%s,reviewed_at=CASE WHEN %s THEN NOW() ELSE reviewed_at END WHERE id=%s",(ACTOR,note,message,changed,c['id']))
+   if changed and d['state']=='staff_attention':
+    q.execute("""UPDATE directory_notifications n SET state='held',last_error='Existing delivery hold. Confirm the business contact before further email.',updated_at=NOW()
+     WHERE n.event_key='claim:'||%s||':review:'||(SELECT reviewed_at::text FROM directory_claims WHERE id=%s) AND n.state='pending'
+     AND EXISTS (SELECT 1 FROM directory_notifications p WHERE lower(p.recipient)=lower(n.recipient)
+      AND p.id<>n.id AND p.state IN ('held','not_delivered','uncertain','failed'))""",(c['id'],c['id']))
    if d['state']=='awaiting_business_confirmation' and changed:
     # The proof email contains this same update. Keep the trigger's audit row,
     # but do not send a redundant second email for the same review transaction.

@@ -87,6 +87,35 @@ class ClaimDatabaseTest(unittest.TestCase):
   self.assertEqual(claims.commit(x,row,{},dict(reason='business_evidence_incomplete',state='staff_attention')),'staff_attention')
   x.query("UPDATE directory_automation_cases SET next_check_at=NOW()-INTERVAL '1 day' WHERE task_key=%s",('claim:'+cid,))
   return cid,e
+ def test_stale_contact_and_misleading_ready_flag_cannot_queue_a_proof(self):
+  x=make_agent()
+  try:
+   cid,e=self.held(x)
+   x.query("UPDATE directory_automation_cases SET state='recovery_requested',paused=false WHERE task_key=%s",('claim:'+cid,))
+   c=x.query(claims.SELECT+' WHERE c.id=%s',(cid,))[0]
+   d=claims.decide(c,e);self.assertEqual(d['state'],'awaiting_business_confirmation')
+   for field in ('email','relationship','consent_version','consent_at'):
+    self.assertEqual(claims.commit(x,{**c,field:'stale'},e,d),'changed_or_human_owned')
+   self.assertEqual(claims.commit(x,c,{},d),'staff_attention')
+   self.assertFalse(x.query('SELECT 1 FROM directory_claim_verifications'))
+   self.assertFalse(x.query('SELECT 1 FROM directory_owner_grants'))
+  finally:x.db.close()
+ def test_bounced_contact_blocks_proof_and_holds_status_notice(self):
+  x=make_agent()
+  try:
+   cid,e=self.held(x)
+   x.query("UPDATE directory_notifications SET state='not_delivered' WHERE record_id=%s",(cid,))
+   x.query("UPDATE directory_automation_cases SET state='recovery_requested',paused=false WHERE task_key=%s",('claim:'+cid,))
+   x.query("UPDATE directory_claims SET public_message='Earlier notice' WHERE id=%s",(cid,))
+   x.query("UPDATE directory_notifications SET state='not_delivered' WHERE record_id=%s",(cid,))
+   c=x.query(claims.SELECT+' WHERE c.id=%s',(cid,))[0]
+   self.assertEqual(claims.commit(x,c,e,claims.decide(c,e)),'staff_attention')
+   self.assertFalse(x.query('SELECT 1 FROM directory_claim_verifications'))
+   self.assertFalse(x.query('SELECT 1 FROM directory_owner_grants'))
+   self.assertFalse(x.query("SELECT 1 FROM directory_notifications WHERE kind='claim' AND state='pending'"))
+   self.assertEqual(len(x.query("SELECT 1 FROM directory_notifications WHERE kind='claim' AND state='held'")),1)
+   self.assertEqual(x.case('claim:'+cid)['evidence']['decision']['reason'],'delivery_hold')
+  finally:x.db.close()
  def test_paused_recheck_is_private_bounded_and_does_not_send(self):
   x=make_agent()
   try:

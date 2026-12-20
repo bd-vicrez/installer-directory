@@ -78,6 +78,19 @@ and `pages` containing URL, text and content SHA-256. Imports expire after 24
 hours; Google checks and AI review still run. The initial Charlotte application
 used this operator-assisted path. The timer never fetches from a local PC.
 
+For ownership requests, a visible contact page may conceal its mailbox in
+the HTML. An operator can capture that exact rendered HTTPS contact page and
+provide one page in the same format, with a SHA-256 of the rendered HTML,
+mailto links, and a top-level `live_text_sha256` for the original parsed
+page text. The input fingerprint binds to the claim ID and shop snapshot.
+The worker requires the matching live page, phone, address, obfuscation
+marker, and a single linked and visible address. Only this public contact
+is appended for classification. A missing live page cannot use this import.
+The same 24-hour limit, AI evidence checks, conflict checks and 48-hour
+private confirmation apply. A held or previously failed directory delivery
+blocks proof issuance and holds any resulting review notice. Never release a
+suppression as part of ownership review.
+
 ## Inquiry follow-through
 
 Same customer, vehicle and service submissions within seven days are grouped
