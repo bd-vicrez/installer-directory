@@ -26,6 +26,50 @@ class DatabaseTest(unittest.TestCase):
  def setUp(self):
   with db() as c:
    with c.cursor() as q:q.execute('TRUNCATE applications,installers,directory_review_audit,directory_notifications,directory_action_assignments,directory_automation_cases,directory_automation_reviews,directory_automation_attempts,directory_automation_messages,directory_inquiry_followup CASCADE')
+ def test_two_unchanged_holds_escalate_without_mail_and_reply_reopens_once(self):
+  import resolution
+  a,e=seed();x=make_agent()
+  try:
+   x.commit_application(a,fingerprint(a),{},decide(a,{},[]))
+   def read():return x.query('SELECT * FROM applications WHERE id=%s',(a['id'],))[0]
+   row=read()
+   x.commit_application(row,fingerprint(row),{},decide(row,{},[]))
+   case=x.case('application:'+a['id'])
+   self.assertEqual(case['state'],'staff_attention')
+   self.assertGreater((case['next_check_at']-resolution.now()).days,5)
+   self.assertEqual(x.query("SELECT count(*) n FROM directory_notifications WHERE outcome='needs_information'")[0]['n'],1)
+   v={'ticket':1234,'comment':543,'at':resolution.now().isoformat()}
+   r={**a,'kind':'application'}
+   self.assertTrue(resolution.record_reply(x,r,v))
+   self.assertFalse(resolution.record_reply(x,r,v))
+   self.assertTrue(x.query("SELECT next_check_at<=NOW() due FROM directory_automation_cases WHERE record_id=%s",(a['id'],))[0]['due'])
+   self.assertEqual(x.commit_application({**row,'_reply_version':None},fingerprint(row),e,{}),'new_support_reply')
+   x.query("UPDATE directory_notifications SET state='not_delivered' WHERE kind='application' AND outcome='received'")
+   self.assertEqual(x.commit_application(read(),fingerprint(row),e,{})['status'],'approved')
+   case=x.case('application:'+a['id'])
+   self.assertEqual(case['zendesk_ticket_id'],1234);self.assertEqual(case['evidence']['reply']['comment'],543)
+   self.assertEqual(x.query("SELECT state FROM directory_notifications WHERE outcome='approved'")[0]['state'],'held')
+  finally:x.db.close()
+ def test_mobile_persists_no_destination_or_quote_eligibility(self):
+  from test_resolution import mobile_fixture
+  a,_=seed();mobile,e=mobile_fixture();x=make_agent()
+  try:
+   x.query("UPDATE applications SET street_address='',zip_code='',details=%s WHERE id=%s",(Json(mobile['details']),a['id']))
+   a=x.query("SELECT * FROM applications WHERE id=%s",(a['id'],))[0]
+   self.assertEqual(x.commit_application(a,fingerprint(a),e,{})['status'],'approved')
+   i=x.query("SELECT * FROM installers")[0]
+   self.assertEqual(i['shop_type'],'Mobile service area')
+   for k in ['lat','lng','street_address','zip_code','routing_email','quote_routing_enabled']:self.assertFalse(i[k])
+  finally:x.db.close()
+ def test_daily_report_and_missing_watchdog_are_idempotent(self):
+  import resolution
+  x=make_agent()
+  try:
+   with patch('resolution.now',return_value=resolution.now().replace(hour=15)):
+    for _ in range(2):resolution.summary(x)
+   self.assertEqual(x.query("SELECT count(*) n FROM directory_notifications WHERE outcome='installer_summary'")[0]['n'],1)
+   self.assertEqual(x.query("SELECT count(*) n FROM directory_notifications WHERE event_key LIKE 'installer-monitor-gap:%%'")[0]['n'],1)
+  finally:x.db.close()
  def test_new_application_precedes_old_retries_and_budget_is_shared(self):
   x=make_agent();x.live=False;x.cfg.update(max_applications_per_run=5,max_ai_reviews_per_day=20);x.report.update(applications=[],claims=[])
   try:

@@ -157,8 +157,13 @@ export function applicationInput(body: any) {
     throw new InputError("Invalid request reference.");
   const state = textField(body.state, "state", 2, 2).toUpperCase();
   if (!STATE_NAMES[state]) throw new InputError("Choose a US state.");
-  const zip = textField(body.zip, "ZIP", 5, 10);
-  if (!/^\d{5}(?:-\d{4})?$/.test(zip))
+  if (body.mobile_service != null && typeof body.mobile_service !== "boolean")
+    throw new InputError("Choose a shop or mobile service.");
+  const mobile = body.mobile_service === true;
+  if (mobile && (body.street || body.zip || !/^[A-Za-z .'-]{2,70}$/.test(body.city || "")))
+    throw new InputError("Enter only the city and state of your mobile service area.");
+  const zip = mobile ? "" : textField(body.zip, "ZIP", 5, 10);
+  if (!mobile && !/^(?!00000)\d{5}(?:-\d{4})?$/.test(zip))
     throw new InputError("Enter a valid ZIP.");
   const phone = textField(body.phone, "phone", 10, 30);
   if (!/^1?\d{10}$/.test(phone.replace(/\D/g, "")))
@@ -185,7 +190,7 @@ export function applicationInput(body: any) {
   return {
     request_id,
     business_name: textField(body.business_name, "business name", 2, 150),
-    street: textField(body.street, "street address", 3, 200),
+    street: mobile ? "" : textField(body.street, "street address", 3, 200),
     city: textField(body.city, "city", 2, 100),
     state,
     zip,
@@ -203,6 +208,7 @@ export function applicationInput(body: any) {
       vehicle_brands: textField(body.vehicle_brands, "vehicle brands", 0, 500),
       how_heard: textField(body.how_heard, "referral", 0, 120),
       other_service: textField(body.other_service, "other service", 0, 300),
+      ...(mobile ? { mobile_service: true } : {}),
       inquiry_consent: body.inquiry_consent === true,
       ...ownerDetails(body),
     },

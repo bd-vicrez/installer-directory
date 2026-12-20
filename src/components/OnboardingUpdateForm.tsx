@@ -32,6 +32,7 @@ export default function OnboardingUpdateForm({
               "website",
               "install_capabilities",
             ]
+              .filter(k => !business.mobile_service || !["street_address", "zip_code"].includes(k))
               .filter(
                 (k) =>
                   JSON.stringify(business[k]) !==
@@ -46,6 +47,7 @@ export default function OnboardingUpdateForm({
       changes,
       agreement,
       revision: request.revision,
+      ...(business.mobile_service ? { mobile_service: true } : {}),
     };
     const fingerprint = JSON.stringify(data);
     if (attempt.current && attempt.current.fingerprint !== fingerprint) {
@@ -132,10 +134,14 @@ export default function OnboardingUpdateForm({
                 Correct business details or services
               </summary>
               <p className="text-sm my-2">
-                Use an address you permit us to publish. Explain mobile service
-                areas in your answer. Name and account email changes need staff
-                assistance.
+                Use only a public business address. Name and account email changes need staff assistance.
               </p>
+              <label className="flex items-start gap-2 my-3">
+                <input type="checkbox" className="mt-1" checked={!!business.mobile_service}
+                  disabled={!!request.business?.mobile_service}
+                  onChange={(e) => setBusiness({ ...business, mobile_service: e.target.checked })} />
+                <span>Mobile service only. Remove my street and ZIP from this application and show only my service city and state after verification.</span>
+              </label>
               <div className="grid sm:grid-cols-2 gap-3">
                 {[
                   ["street_address", "Public business address"],
@@ -144,7 +150,7 @@ export default function OnboardingUpdateForm({
                   ["zip_code", "ZIP code"],
                   ["phone", "Business phone"],
                   ["website", "Business website or social profile"],
-                ].map(([k, label]) => (
+                ].filter(([k]) => !business.mobile_service || !["street_address", "zip_code"].includes(k)).map(([k, label]) => (
                   <label key={k} className="text-sm">
                     {label}
                     <input

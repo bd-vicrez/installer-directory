@@ -17,7 +17,12 @@ export async function GET(request: Request) {
     return NextResponse.json(await checkVerificationWatchdog(getPool()), {
       headers,
     });
-  } catch {
+  } catch (error: any) {
+    const code = String(error?.code || "");
+    console.error("Verification watchdog failed", {
+      code: /^[A-Z0-9_]{3,24}$/.test(code) ? code : "UNCLASSIFIED",
+      stage: error instanceof TypeError ? "configuration_or_transport" : "monitoring",
+    });
     return NextResponse.json(
       {
         error:

@@ -23,6 +23,17 @@ export function verificationProblem(run: any, now = Date.now()) {
     return "The verification worker reported an error. Review Operations and the VPS report; unverified shops and owners remain held.";
   return null;
 }
+// Retry only acquiring a connection, before a transaction or mail delivery.
+export async function monitorConnection(db: Pool, wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await db.connect();
+    } catch (err: any) {
+      if (attempt >= 2 || !["ETIMEDOUT", "ECONNRESET", "EAI_AGAIN", "ECONNREFUSED", "57P03", "53300", "08001", "08006"].includes(err?.code)) throw err;
+      await wait(250 * (attempt + 1));
+    }
+  }
+}
 export async function checkVerificationWatchdog(
   db: Pool,
   transport: typeof fetch = fetch,
@@ -43,7 +54,7 @@ export async function checkVerificationWatchdog(
     !process.env.SENDGRID_API_KEY
   )
     throw new Error("Watchdog notification configuration is incomplete");
-  const c = await db.connect();
+  const c = await monitorConnection(db);
   let problem: string | null = null;
   try {
     await c.query("BEGIN");

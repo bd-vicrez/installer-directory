@@ -97,7 +97,7 @@ export async function searchInstallers(
   // public records for the requested page after counting and pagination.
   const cte = `WITH candidates AS (SELECT id,business_name,city,state,zip_code,
     ${tier} AS tier, ${distance} AS distance, ${available} AS quote_available,
-    NOT COALESCE((${USABLE_LOCATION_SQL}),false) AS location_unconfirmed
+    (COALESCE(shop_type,'') <> 'Mobile service area' AND NOT COALESCE((${USABLE_LOCATION_SQL}),false)) AS location_unconfirmed
     FROM installers WHERE ${conditions.join(" AND ")}),
     matches AS MATERIALIZED (SELECT * FROM candidates ${filters.length ? "WHERE " + filters.join(" AND ") : ""})`;
   const db = getPool();

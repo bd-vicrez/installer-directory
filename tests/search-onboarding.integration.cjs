@@ -34,7 +34,7 @@ const req = (body) =>
 async function run() {
   try {
     await admin.query(`CREATE SCHEMA ${schema}`);
-    for (const table of ["applications", "directory_claims", "installers"])
+    for (const table of ["applications", "directory_claims", "installers", "directory_automation_cases", "directory_action_assignments", "directory_claim_recovery_requests", "directory_claim_verifications", "directory_owner_grants"])
       await admin.query(
         `CREATE TABLE ${schema}.${table} (LIKE public.${table} INCLUDING DEFAULTS)`,
       );
@@ -165,6 +165,20 @@ async function run() {
       }),
     );
     assert.equal(r.status, 409);
+    checks++;
+    const beforeMobile = await read(tokenB);
+    const switchMode = {
+      token:tokenB, request_id: randomUUID(), revision:beforeMobile.revision,
+      agreement:true, mobile_service:true, note:"I now offer city only mobile service.",
+    };
+    assert.equal((await update(req({...switchMode,changes:{street_address:"999 Do not show"}}))).status,400);
+    assert.equal((await update(req(switchMode))).status,200);
+    assert.equal((await update(req(switchMode))).status,200);
+    const afterMobile = await read(tokenB);
+    assert.equal(afterMobile.business.mobile_service,true);
+    assert.equal(afterMobile.business.street_address,"");
+    assert.equal(afterMobile.business.zip_code,"");
+    assert.equal((await pool.query("SELECT location_evidence FROM applications WHERE id=$1",[b])).rows[0].location_evidence,null);
     checks++;
     const claimId = randomUUID();
     await pool.query(
@@ -324,6 +338,16 @@ async function run() {
     ).json();
     assert.equal(data.total, 2);
     checks++;
+    await pool.query("INSERT INTO installers(id,legacy_id,business_name,slug,city,state,zip_code,shop_type,install_capabilities,phone,date_added,updated_at) VALUES ('mobile','mobile','QA traveling studio','qa-mobile','San Diego','CA','','Mobile service area',ARRAY['vinyl-wrap'],'6195551234','today',NOW())");
+    const mobileSearch = await (await GET(new NextRequest("https://example.test/api/installers?q=San+Diego%2C+CA&radius=50"))).json();
+    const traveler = mobileSearch.installers.find(x => x.id === "mobile");
+    assert.equal(mobileSearch.location_unconfirmed,2);
+    assert.match(traveler.location_note,/Mobile installation/);
+    assert.equal(traveler.distance,null);
+    assert.equal(traveler.quote_available,false);
+    assert.equal(traveler.street_address,"");
+    assert.equal(traveler.zip_code,"");
+    checks++;
     const lookup = load("app/api/shop-lookup/route.ts", mock).GET;
     data = await (
       await lookup(
@@ -350,6 +374,6 @@ async function run() {
   }
 }
 run().catch((e) => {
-  console.error(e.message);
+  console.error(e.stack || e.message);
   process.exitCode = 1;
 });

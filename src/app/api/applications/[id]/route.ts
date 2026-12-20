@@ -30,6 +30,7 @@ export async function PATCH(
       if (!app) throw new InputError("Application not found.", 404);
       if (!["pending", "needs_information"].includes(app.status))
         throw new InputError("Only pending applications can have their address looked up.", 409);
+      if (app.details?.mobile_service) throw new InputError("A mobile service does not have a public shop pin.", 409);
       const location = await addressCandidate(app);
       const client = await db.connect();
       try {
@@ -72,6 +73,7 @@ export async function PATCH(
             [id],
           )
         ).rows[0];
+        if (old?.details?.mobile_service) throw new InputError("Do not attach a street address to a mobile application.", 409);
         if (!old)
           throw new InputError(
             "Only pending applications can have their address corrected.",

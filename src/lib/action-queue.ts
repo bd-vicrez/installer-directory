@@ -235,7 +235,7 @@ export function deriveActions(data: any, now = Date.now()): ActionItem[] {
     const maxAge =
       r.name === "backup"
         ? 36 * 3600000
-        : r.name === "installer-verification"
+        : ["installer-verification", "installer-support-sync", "installer-decisions"].includes(r.name)
           ? 2 * 3600000
           : [
                 "installer-agent",
@@ -274,7 +274,8 @@ export function decorateActions(
     .map((item) => {
       const a = byKey.get(item.key),
         agent = a?.actor === "Vicrez Installer Agent (AI)" && !a.assigned_to,
-        automatic = agent && !a.automation_paused && a.automation_owner,
+        escalated = agent && item.kind === "application" && a.automation_state === "staff_attention",
+        automatic = agent && !escalated && !a.automation_paused && a.automation_owner,
         autoDue =
           automatic &&
           a.next_check_at &&
@@ -289,7 +290,7 @@ export function decorateActions(
       const fallback =
         reviewer &&
         !a?.assigned_to &&
-        ((!a && item.kind === "correction") ||
+        (escalated || (!a && item.kind === "correction") ||
           (agent && item.kind === "claim" && a.automation_paused))
           ? reviewer
           : null;

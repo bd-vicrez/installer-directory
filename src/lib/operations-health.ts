@@ -9,7 +9,7 @@ export async function operationHealth(db: Pool) {
     LEFT JOIN directory_automation_cases a ON a.task_key=x.task_key
     WHERE r.status IN ('pending','needs_information')
     AND COALESCE(x.due_at,r.submitted_at+INTERVAL '1 day')<NOW()
-    AND NOT COALESCE(x.actor='Vicrez Installer Agent (AI)' AND x.assigned_to IS NULL AND NOT a.paused,false)) AS applications_overdue,
+    AND NOT COALESCE(x.actor='Vicrez Installer Agent (AI)' AND x.assigned_to IS NULL AND NOT a.paused AND a.state<>'staff_attention',false)) AS applications_overdue,
  (SELECT COUNT(*)::int FROM directory_claims r
     LEFT JOIN directory_action_assignments x ON x.task_key='claim:'||r.id
     LEFT JOIN directory_automation_cases a ON a.task_key=x.task_key

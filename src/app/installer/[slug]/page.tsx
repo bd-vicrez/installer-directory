@@ -329,6 +329,7 @@ export default async function InstallerPage({
                     />
                   </svg>
                   <div className="text-gray-300">
+                    {installer.shop_type === "Mobile service area" && <div>Mobile installation · confirm travel area with the shop</div>}
                     {installer.street_address && (
                       <div>{installer.street_address}</div>
                     )}

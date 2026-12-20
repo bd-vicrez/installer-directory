@@ -37,7 +37,7 @@ class RulesTest(unittest.TestCase):
    elif field=='google_phone_match':e['place']['nationalPhoneNumber']='9805558888'
    elif field=='google_website_match':e['place']['websiteUri']='https://unrelated.test/'
    elif field=='geocoded_full_address':e['location']['eligible']=False
-   else:a['install_capabilities'].append('ppf')
+   else:a['install_capabilities']=['ppf']
    with self.subTest(field=field):self.assertEqual(decide(a,e,[])['status'],'needs_information')
  def test_duplicate_is_resolved_without_second_listing(self):
   a,e=fixture();d={**a,'id':'existing','slug':'existing-studio'}
@@ -49,7 +49,8 @@ class RulesTest(unittest.TestCase):
  def test_blank_other_is_omitted_but_named_other_still_requires_evidence(self):
   a,e=fixture();a['install_capabilities'].append('other');d=decide(a,e,[])
   self.assertEqual(d['status'],'approved');self.assertEqual(d['approved_capabilities'],['vinyl-wrap'])
-  a['details']['other_service']='Suspension repair';self.assertEqual(decide(a,e,[])['status'],'needs_information')
+  a['details']['other_service']='Suspension repair';d=decide(a,e,[])
+  self.assertEqual(d['approved_capabilities'],['vinyl-wrap']);self.assertEqual(d['held_capabilities'],['other'])
  def test_wrong_geocoded_street_is_not_approved(self):
   a,e=fixture();e['location']['formatted_address']='999 Main Rd, Charlotte, NC 28217'
   self.assertEqual(decide(a,e,[])['status'],'needs_information')

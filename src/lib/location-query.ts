@@ -13,7 +13,7 @@ import { Installer } from "./types";
 export const LOCATION_PAGE_SIZE = 24;
 // No private contact, internal notes or owner proposal data is needed by listing cards.
 const CARD_FIELDS =
-  "id,slug,business_name,city,state,street_address,zip_code,phone,google_phone,website,google_website,lat,lng,install_capabilities,source,status,google_rating,google_review_count";
+  "id,slug,business_name,city,state,shop_type,street_address,zip_code,phone,google_phone,website,google_website,lat,lng,install_capabilities,source,status,google_rating,google_review_count";
 
 /** Request-scoped memoization shares metadata/render reads without caching permissions across requests. */
 export const locationPage = cache(

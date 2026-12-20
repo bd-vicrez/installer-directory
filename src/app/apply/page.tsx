@@ -22,6 +22,7 @@ export default function ApplyPage() {
   const [newListing, setNewListing] = useState(false);
   const [formData, setFormData] = useState({
     business_name: "",
+    mobile_service: false,
     street: "",
     city: "",
     state: "",
@@ -61,7 +62,7 @@ export default function ApplyPage() {
       !formData.business_name ||
       !formData.city ||
       !formData.state ||
-      !formData.zip ||
+      (!formData.mobile_service && (!formData.street || !formData.zip)) ||
       !formData.phone ||
       !formData.email ||
       !formData.agreement
@@ -260,7 +261,14 @@ export default function ApplyPage() {
                       />
                     </div>
 
-                    <div className="md:col-span-2">
+                    <label className="md:col-span-2 flex items-start gap-3 rounded-lg border border-gray-200 p-4 cursor-pointer">
+                      <input type="checkbox" className="mt-1 h-5 w-5 accent-vicrez-red" checked={formData.mobile_service}
+                        onChange={(e) => setFormData((v) => ({ ...v, mobile_service: e.target.checked, street: "", zip: "" }))} />
+                      <span><strong>Mobile service only</strong>
+                        <span className="block text-sm text-gray-600">I travel to customers. Show only my service city and state, with no street address, ZIP code or map pin. My website must confirm where I work.</span>
+                      </span>
+                    </label>
+                    {!formData.mobile_service && <div className="md:col-span-2">
                       <label
                         htmlFor="apply-street-address"
                         className="block text-sm font-medium text-gray-700 mb-2"
@@ -281,14 +289,14 @@ export default function ApplyPage() {
                         }
                         placeholder="123 Main Street"
                       />
-                    </div>
+                    </div>}
 
                     <div>
                       <label
                         htmlFor="apply-city"
                         className="block text-sm font-medium text-gray-700 mb-2"
                       >
-                        City *
+                        {formData.mobile_service ? "Service city *" : "City *"}
                       </label>
                       <input
                         id="apply-city"
@@ -329,7 +337,7 @@ export default function ApplyPage() {
                       />
                     </div>
 
-                    <div>
+                    {!formData.mobile_service && <div>
                       <label
                         htmlFor="apply-zip-code"
                         className="block text-sm font-medium text-gray-700 mb-2"
@@ -350,7 +358,7 @@ export default function ApplyPage() {
                         }
                         placeholder="90210"
                       />
-                    </div>
+                    </div>}
 
                     <div>
                       <label

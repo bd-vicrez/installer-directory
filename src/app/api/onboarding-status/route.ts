@@ -40,6 +40,7 @@ export async function POST(request: Request) {
           token.kind === "application"
             ? {
                 business_name: row.business_name,
+                mobile_service: row.details?.mobile_service === true,
                 street_address: row.street_address,
                 city: row.city,
                 state: row.state,

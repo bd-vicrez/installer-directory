@@ -78,6 +78,10 @@ export async function POST(request: Request) {
         "This request changed. Refresh its status before sending your update.",
         409,
       );
+    const mobile = token.kind === "application" && (row.details?.mobile_service === true || data.mobile_service === true);
+    if (mobile && ("street_address" in data.changes || "zip_code" in data.changes || !/^[A-Za-z .'-]{2,70}$/.test(data.changes.city ?? row.city)))
+      throw new InputError("For mobile service, provide only your city and state.");
+    if (mobile) Object.assign(data.changes, { street_address: "", zip_code: "" });
     const changed = Object.fromEntries(
       Object.entries(data.changes).filter(
         ([k, v]) => JSON.stringify(v) !== JSON.stringify(row[k]),
@@ -89,7 +93,7 @@ export async function POST(request: Request) {
         evidence_url: data.evidence_url,
         submitted_at: at,
       };
-    const details = { ...row.details, applicant_update: update };
+    const details = { ...row.details, applicant_update: update, ...(mobile ? { mobile_service: true } : {}) };
     if (changed.website) details.website = changed.website;
     const values: any[] = [token.id, JSON.stringify(details)];
     const sets = ["details=$2::jsonb"];
@@ -98,7 +102,7 @@ export async function POST(request: Request) {
       sets.push(`${key}=$${values.length}`);
     }
     if (
-      ["street_address", "city", "state", "zip_code"].some((k) => k in changed)
+      mobile || ["street_address", "city", "state", "zip_code"].some((k) => k in changed)
     )
       sets.push("location_evidence=NULL", "location_confirmed_at=NULL");
     // The applicant cannot approve, change contact permission, ownership, or identity.
@@ -129,6 +133,7 @@ export async function POST(request: Request) {
         ),
         JSON.stringify({
           changes: changed,
+          ...(mobile ? { mobile_service: true } : {}),
           evidence_url: data.evidence_url,
           update_id: body.request_id,
         }),
