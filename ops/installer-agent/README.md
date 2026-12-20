@@ -198,3 +198,20 @@ Rollback: stop/disable `installer-verification.timer`, stop its service, restore
 Validate the hourly service's `state/verification-latest.json`, the `installer-verification` operation row and both admin review queues. Normal held cases are not outages; research errors and a missing two-hour check-in are actionable. Confirmation links require the real shop to act; provider acceptance is not proof of mailbox delivery or ownership. `--verification-only` does not execute inquiry routing, reminders, customer messaging or contact-health changes.
 
 Tests: run the Python policy/agent suites, `test_database` with `INSTALLER_QA_CONFIG` pointing only to a disposable loopback `installer_agent_qa` database, the website test/build suite, and `node --test tests/claim-verification.integration.cjs` with that isolated QA config. The integration test exercises the actual production-schema constraints, concurrent confirmation, replay, expiry, human takeover, changed identity, conflicting/revoked ownership and atomic rollback after audit failure.
+
+### Application follow-up
+
+New submissions go first. An applicant update or a linked B2B response awaiting
+review takes priority over routine retries. A successful check records the update
+time and reply ID to avoid repeated priority. The shared daily limit still applies.
+
+Physical shop searches include the submitted street and ZIP. Even a unique
+namesake must match the submitted location. Existing checks on the shop phone,
+site, identity, consent and advertised services still apply. Ownership and mobile
+searches retain their own rules.
+
+While the same application needs staff attention, an independent review stays
+visible with the current checklist. A temporary provider outage schedules a
+retry without replacing the open staff task or extending its deadline. A changed
+submission invalidates the earlier guidance. Staff notes never count as proof,
+enter a public response or grant access. The review audit preserves history.

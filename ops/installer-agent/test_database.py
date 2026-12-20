@@ -152,4 +152,64 @@ class DatabaseTest(unittest.TestCase):
    x.send_message=lambda *a: (_ for _ in ()).throw(AssertionError('Should not send'))
    x.dispatch();self.assertEqual(x.query("SELECT state FROM directory_automation_messages WHERE event_key='qa-withdrawn'")[0]['state'],'cancelled')
   finally:x.db.close()
+
+ def test_staff_note_and_deadline_survive_rechecks_and_outage_without_repeated_mail(self):
+  a,e=seed();x=make_agent();key='application:'+a['id']
+  x.cfg.update(max_applications_per_run=2,max_ai_reviews_per_day=20)
+  x.report.update(applications=[])
+  def read():return x.query("select * from applications where id=%s",(a['id'],))[0]
+  def assignment():return x.query("select * from directory_action_assignments where task_key=%s",(key,))[0]
+  try:
+   for _ in range(2):
+    row=read();x.commit_application(row,fingerprint(row),{}, {})
+   review={'summary':'Private case detail. Verify the rear unit.','fingerprint':fingerprint(read())}
+   deadline=assignment()['due_at']
+   x.query("update directory_automation_cases set evidence=evidence||%s where task_key=%s",(Json({'independent_review':review}),key))
+   row=read();x.commit_application(row,fingerprint(row),{}, {})
+   self.assertIn(review['summary'],x.case(key)['next_step'])
+   self.assertEqual(assignment()['due_at'],deadline)
+   self.assertNotIn(review['summary'],read()['public_message'])
+   self.assertIn(review['summary'],assignment()['note'])
+   x.query("update directory_automation_cases set next_check_at=now()-interval '1 hour' where task_key=%s",(key,))
+   with patch('agent.gather',side_effect=agent.EvidenceUnavailable('qa')):x.applications()
+   self.assertEqual(len(x.report['errors']),1)
+   z=x.case(key)
+   self.assertIn('research_failure',z['evidence'])
+   self.assertEqual(z['state'],'staff_attention')
+   self.assertIn(review['summary'],z['next_step'])
+   self.assertEqual(assignment()['due_at'],deadline)
+   self.assertEqual(assignment()['workflow'],'open')
+   self.assertEqual(x.query("select count(*) n from directory_notifications where outcome='needs_information'")[0]['n'],1)
+   x.query("update applications set details=details||%s where id=%s",(Json({'applicant_update':{'submitted_at':'2026-12-20T06:30:00Z'}}),a['id']))
+   row=read();x.commit_application(row,fingerprint(row),{}, {})
+   self.assertNotIn('independent_review',x.case(key)['evidence'])
+   self.assertNotIn(review['summary'],assignment()['note'])
+  finally:x.db.close()
+
+ def test_new_and_updated_applications_precede_old_retries(self):
+  import resolution
+  x=make_agent();x.cfg.update(max_applications_per_run=2,max_ai_reviews_per_day=20);x.report.update(applications=[])
+  try:
+   rows=[]
+   for j in range(3):
+    a,_=seed();a['business_name']='Studio '+str(j)
+    x.query("update applications set business_name=%s where id=%s",(a['business_name'],a['id']))
+    x.commit_application(a,fingerprint(a),{}, {})
+    rows.append(a)
+   old,reply,update=rows
+   x.query("update directory_automation_cases set next_check_at=now()-interval '2 days' where record_id=%s",(old['id'],))
+   self.assertTrue(resolution.record_reply(x,{**reply,'kind':'application'},{'ticket':23,'comment':94,'at':resolution.now().isoformat()}))
+   x.query("update applications set details=details||%s where id=%s",(Json({'applicant_update':{'submitted_at':'2026-12-20T06:30:00Z'}}),update['id']))
+   new,_=seed()
+   with patch('agent.gather',return_value={}):
+    for a in [new,reply,update]:
+     x.applications()
+     self.assertEqual(x.report['applications'][-1]['reference'],'QA-'+a['id'])
+    z=x.case('application:'+reply['id'])
+    self.assertEqual(z['evidence']['checked_reply'],94)
+    self.assertEqual(x.case('application:'+update['id'])['evidence']['checked_update'],'2026-12-20T06:30:00Z')
+    x.query("update directory_automation_cases set next_check_at=now()-interval '1 day' where record_id=any(%s)",([reply['id'],update['id']],))
+    x.applications()
+    self.assertEqual(x.report['applications'][-1]['reference'],'QA-'+old['id'])
+  finally:x.db.close()
 if __name__=='__main__':unittest.main()

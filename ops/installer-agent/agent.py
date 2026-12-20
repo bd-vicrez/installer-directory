@@ -93,7 +93,11 @@ class Agent:
    LEFT JOIN directory_action_assignments x ON x.task_key='application:'||a.id
    WHERE a.status IN ('pending','needs_information') AND (a.reviewer='' OR a.reviewer=%s)
     AND (x.actor IS NULL OR x.actor=%s) AND x.assigned_to IS NULL AND NOT COALESCE(c.paused,false)
-   ORDER BY (c.task_key IS NULL) DESC,(c.next_check_at<=NOW()) DESC,c.next_check_at NULLS FIRST,a.submitted_at LIMIT 500""",(ACTOR,ACTOR))
+   ORDER BY (c.task_key IS NULL) DESC,
+    ((a.details->'applicant_update'->>'submitted_at' IS NOT NULL AND
+       a.details->'applicant_update'->>'submitted_at' IS DISTINCT FROM c.evidence->>'checked_update') OR
+     (c.next_check_at<=NOW() AND c.evidence->'reply'->>'comment' IS DISTINCT FROM c.evidence->>'checked_reply')) DESC NULLS LAST,
+    (c.next_check_at<=NOW()) DESC,c.next_check_at NULLS FIRST,a.submitted_at LIMIT 500""",(ACTOR,ACTOR))
   used=self.query("SELECT count(*) AS n FROM directory_automation_attempts WHERE created_at>=date_trunc('day',NOW())")[0]['n'];reviewed=0
   for a in apps:
    key='application:'+a['id'];prior=self.case(key);fp=fingerprint(a)
@@ -126,10 +130,17 @@ class Agent:
        q.execute('SELECT * FROM applications WHERE id=%s FOR UPDATE',(a['id'],));fresh=q.fetchone()
        q.execute('SELECT * FROM directory_action_assignments WHERE task_key=%s FOR UPDATE',(key,));assigned=q.fetchone()
        q.execute('SELECT * FROM directory_automation_cases WHERE task_key=%s FOR UPDATE',(key,));case=q.fetchone()
-       if not fresh or fingerprint(fresh)!=fp or fresh['status']!=a['status'] or (fresh['reviewer'] and fresh['reviewer']!=ACTOR) or (assigned and (assigned['actor']!=ACTOR or assigned['assigned_to'])) or (case and case['paused']):continue
-       step='Business verification could not finish because an evidence source was unavailable. Retry in one hour; existing application status is preserved.'
-       self.save_case(q,'application',a['id'],'retry',step,now()+timedelta(hours=1),fp,{'error':err,'reason':reason})
-       self.assign(q,'application',a['id'],step,now()+timedelta(hours=1))
+       if not fresh or fingerprint(fresh)!=fp or fresh['status']!=a['status'] or (fresh['reviewer'] and fresh['reviewer']!=ACTOR) or (assigned and (assigned['actor']!=ACTOR or assigned['assigned_to'])) or (case and (case['paused'] or case['owner_name']!=ACTOR)):continue
+       if a['_reply_version']!=(((case or {}).get('evidence') or {}).get('reply') or {}).get('comment'):continue
+       step='Business verification could not finish because an evidence source was unavailable. Retry in one hour.'
+       retry=now()+timedelta(hours=1)
+       if case and case['state']=='staff_attention' and case['fingerprint']==fp:
+        # A temporary outage must not hide a staff task or move its deadline.
+        q.execute("""UPDATE directory_automation_cases SET next_check_at=%s,
+         evidence=evidence||%s,updated_at=NOW() WHERE task_key=%s""",(retry,Json({'research_failure':{'error':err,'reason':reason}}),key))
+        continue
+       self.save_case(q,'application',a['id'],'retry',step,retry,fp,{'error':err,'reason':reason})
+       self.assign(q,'application',a['id'],step,retry)
  def commit_application(self,a,fp,ev,d):
   with self.db:
    with self.db.cursor(cursor_factory=RealDictCursor) as q:
@@ -174,6 +185,16 @@ class Agent:
         AND p.state IN ('failed','not_delivered','uncertain','held'))""",(a['id'],d['status']))
     step,due,staff=resolution.next_review(q,fresh,fp,d,case,peers)
     info={'review_id':review_id,'decision':d,'related':[x['application_id'] for x in peers]}
+    info['checked_update']=((fresh.get('details') or {}).get('applicant_update') or {}).get('submitted_at')
+    prior_evidence=(case or {}).get('evidence') or {}
+    info['checked_reply']=(prior_evidence.get('reply') or {}).get('comment')
+    # Carry operator findings only on the same submission. They are private
+    # context for staff and never feed the evidence checks or public message.
+    review=prior_evidence.get('independent_review')
+    if (staff and isinstance(review,dict) and review.get('fingerprint')==fp
+        and isinstance(review.get('summary'),str) and review['summary'].strip()):
+     info['independent_review']=review
+     step=review['summary'][:900]+' '+step
     self.save_case(q,'application',a['id'],'staff_attention' if staff else d['status'],step,due,fp,info)
     if d['status']=='needs_information':
      deadline=now()+timedelta(days=2) if staff else due

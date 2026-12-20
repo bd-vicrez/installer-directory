@@ -49,10 +49,16 @@ def gather(app,cfg):
  ev={'checked_at':datetime.now(timezone.utc).isoformat(),'pages':[],'errors':[]}
  key=cfg['google_key']
  query=app['business_name']+' '+app['city']+' '+app['state']
+ # Physical shop applications already supply this address for geocoding.
+ physical=bool(app.get('install_capabilities')) and not mobile(app)
+ if physical:query=app['business_name']+', '+', '.join(str(app[k]) for k in ('street_address','city','state','zip_code'))
  data=response(requests.post('https://places.googleapis.com/v1/places:searchText',
   headers={'X-Goog-Api-Key':key,'X-Goog-FieldMask':'places.id,places.displayName,places.formattedAddress,places.businessStatus,places.nationalPhoneNumber,places.websiteUri,places.googleMapsUri,places.location,places.types,places.pureServiceAreaBusiness'},
   json={'includePureServiceAreaBusinesses':mobile(app),'textQuery':query,'regionCode':'US','languageCode':'en','pageSize':3},timeout=25))
  matches=[p for p in data.get('places',[]) if same_name(app['business_name'],p.get('displayName',{}).get('text','')) or host(app['website'])==host(p.get('websiteUri',''))]
+ if physical:
+  # A single result can still be a namesake hundreds of miles away.
+  matches=[p for p in matches if address_on_page(app,p.get('formattedAddress',''))]
  if len(matches)>1:
   strict=[p for p in matches if phone(app['phone']) and phone(app['phone'])==phone(p.get('nationalPhoneNumber')) and host(app['website'])==host(p.get('websiteUri','')) and (mobile(app) or address_on_page(app,p.get('formattedAddress','')))]
   if len(strict)==1:matches=strict

@@ -72,4 +72,27 @@ class EvidenceTest(unittest.TestCase):
   ev['pages'][0]['text']+=' '+quote;ev['ai']['evidence'][0]['quote']=quote+' Invented certification and invented address.'
   with patch('evidence.requests.post',side_effect=[response(ev['ai']),response(ev['ai'])]):
    with self.assertRaises(EvidenceUnavailable):review_ai(app,ev,{'model':'qa-model','anthropic_key':'qa-only'})
+
+ def test_filter_physical_namesakes_without_changing_mobile_or_claim_lookup(self):
+  from evidence import gather
+  from test_resolution import mobile_fixture
+  import tempfile
+  a,e=fixture()
+  wrong={**e['place'],'formattedAddress':'123 Main Rd, Elsewhere, NC 27101'}
+  def lookup(row,places):
+   with tempfile.TemporaryDirectory() as tmp,patch('evidence.requests.post',return_value=Reply({'places':places})) as search,patch('evidence.requests.get',return_value=Reply({'status':'ZERO_RESULTS'})),patch('evidence.collect_pages',return_value=[]):
+    res=gather(row,{'google_key':'qa-only','evidence_import_dir':tmp})
+    return res,search.call_args.kwargs['json']['textQuery']
+  for bad in (wrong,{**e['place'],'formattedAddress':'123 Main Rd Suite 9, Charlotte, NC 28217'},{**wrong,'formattedAddress':''}):
+   result,query=lookup(a,[bad])
+   self.assertNotIn('place',result)
+   self.assertIn(a['street_address'],query)
+   self.assertIn(a['zip_code'],query)
+  self.assertEqual(lookup(a,[wrong,e['place']])[0]['place'],e['place'])
+  self.assertNotIn('place',lookup(a,[e['place'],e['place']])[0])
+  mobile,m=mobile_fixture()
+  for row,place in ((mobile,m['place']),({**a,'id':'claim-test','install_capabilities':[]},e['place'])):
+   result,query=lookup(row,[place])
+   self.assertEqual(query,'Example Wrap Studio Charlotte NC')
+   self.assertEqual(result['place'],place)
 if __name__=='__main__':unittest.main()
