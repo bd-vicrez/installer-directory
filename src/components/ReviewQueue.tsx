@@ -1,4 +1,5 @@
 "use client";
+import { lanes, inLane, reviewLane, socialOnly } from "@/lib/application-review-flow";
 import ReviewHistory from "./ReviewHistory";
 import VerificationStatus from "./VerificationStatus";
 import { serviceLabels } from "@/lib/service-taxonomy";
@@ -12,7 +13,8 @@ export default function ReviewQueue({
     [loading, setLoading] = useState(true),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(""),
-    [filter, setFilter] = useState("open");
+    [filter, setFilter] = useState("open"),
+    [search, setSearch] = useState("");
   const [drafts, setDrafts] = useState<Record<string, any>>({});
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
   const [savedMessage, setSavedMessage] = useState("");
@@ -31,6 +33,7 @@ export default function ReviewQueue({
       );
       const d = await r.json();
       if (!r.ok) throw new Error(d.error || "Unable to load review queue.");
+      if (selected) setFilter("all");
       setRows(d[kind]);
       setError("");
     } finally {
@@ -174,11 +177,8 @@ export default function ReviewQueue({
       setBusy("");
     }
   }
-  const visibleRows = rows.filter(
-    (r) =>
-      filter === "all" ||
-      ["pending", "needs_information", "verified"].includes(r.status),
-  );
+  const visibleRows = rows.filter(r => inLane(r,filter) &&
+    [r.business_name,r.city,r.state,r.application_id||"CLM-"+r.id.slice(0,8)].join(" ").toLowerCase().includes(search.trim().toLowerCase()));
   return (
     <div className="max-w-5xl space-y-6 text-gray-100">
       <h1 className="text-2xl font-bold capitalize">{kind} review queue</h1>
@@ -190,6 +190,14 @@ export default function ReviewQueue({
         are queued when a request is submitted or its public review status
         changes. The audit identifies the administrator or automated reviewer.
       </p>
+      <nav aria-label="Filter reviews" className="flex flex-wrap gap-2">
+        {Object.entries(lanes).filter(([k])=>k!=="all" && (kind==="applications"||k!=="expired")).map(([k,title])=>
+          <button key={k} type="button" aria-pressed={filter===k} onClick={()=>setFilter(k)}
+            className={"px-3 py-2 rounded-lg text-sm font-medium "+(filter===k?"bg-white text-slate-950":"bg-slate-800 text-white border border-slate-500 hover:bg-slate-700")}>
+            {title} <span className="ml-1 tabular-nums">{rows.filter(r=>inLane(r,k)).length}</span>
+          </button>)}
+      </nav>
+      <div className="flex flex-wrap items-center gap-3">
       <label>
         Queue{" "}
         <select
@@ -197,10 +205,12 @@ export default function ReviewQueue({
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
         >
-          <option value="open">Open requests</option>
-          <option value="all">All requests (up to 200)</option>
+          {Object.entries(lanes).filter(([k])=>kind==="applications"||k!=="expired").map(([k,title])=><option key={k} value={k}>{title}</option>)}
         </select>
       </label>
+      <input className="input-field text-gray-900 min-w-0 flex-1" type="search" aria-label="Search requests" placeholder="Shop, city or reference" value={search} onChange={e=>setSearch(e.target.value)}/>
+      <span role="status" className="text-sm">{visibleRows.length} shown{rows.length===200?" · first 200 loaded":""}</span>
+      </div>
       {savedMessage && (
         <p
           role="status"
@@ -262,7 +272,19 @@ export default function ReviewQueue({
             className="bg-white text-gray-900 border rounded-xl p-5 space-y-4"
           >
             <div>
-              <h2 className="text-xl font-semibold">{row.business_name}</h2>
+              <span className="inline-block rounded bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-800">{lanes[reviewLane(row)]}</span>
+              <h2 className="text-xl font-semibold mt-2">{row.business_name}</h2>
+              {row.delivery_hold && <p className="text-red-800 font-medium">Email delivery hold. Verify an alternate business contact independently. Keep suppressions in place.</p>}
+              {row.automation?.callback && <p className="text-blue-900 font-semibold">Callback requested. Use the published business phone from an independent source. Record the source, date and authority verified. Never rely on a number in the request.</p>}
+              {kind==="applications" && socialOnly(row.website) && inLane(row,"open") && <div className="mt-3 rounded-lg bg-blue-50 p-3 space-y-2">
+                <p className="font-semibold">Independent business review</p>
+                <p>Compare the shop’s public business profile, address and recent installations. Call a business number you found independently. Add the contact source, verification date and work reviewed to the internal note.</p>
+                <p className="break-all">Submitted profile · {row.website}</p>
+                <p className="break-all">Business listing · {row.details?.google_business_url || "Not provided"}</p>
+                <p className="break-all">Installation examples · {row.details?.applicant_update?.evidence_url || row.details?.installation_evidence || "Request a link from the shop"}</p>
+                {check("confirm_alternate","I independently confirmed this business and its installation work. This review grants no owner or quote access.")}
+              </div>}
+              {reviewLane(row)==="waiting" && row.automation?.followup?.started && <p className="text-sm">Response window started {new Date(row.automation.followup.started).toLocaleDateString()}. Reminders depend on delivery and reply checks. Staff review stays open until the case is resolved or expires.</p>}
               <p>
                 {row.application_id ||
                   "CLM-" + row.id.slice(0, 8).toUpperCase()}{" "}
@@ -288,7 +310,7 @@ export default function ReviewQueue({
                 <p>Check the shop’s established contact information. The claimant can submit supporting evidence through their private status link.</p>}
               {row.automation.paused && !row.automation.recheck && row.automation.missing?.length>0 &&
                 <p>Missing evidence · {row.automation.missing.map((m:string)=>m.replaceAll("_"," ")).join(", ")}</p>}
-              {row.automation.recheck && <p>Public evidence rechecked {new Date(row.automation.recheck.checked_at).toLocaleDateString()}. No verification email or access grant was issued by this check.</p>}<p className="mt-1 text-slate-600">Last review: {new Date(row.automation.updated_at).toLocaleString()}{["approved","rejected","verified","resolved"].includes(row.status) ? "" : row.automation.paused?' · Waiting for staff review':' · Next check: '+new Date(row.automation.next_check_at).toLocaleString()}</p></section>}
+              {row.automation.recheck && <p>Public evidence rechecked {new Date(row.automation.recheck.checked_at).toLocaleDateString()}. No verification email or access grant was issued by this check.</p>}<p className="mt-1 text-slate-600">Last review: {new Date(row.automation.updated_at).toLocaleString()}{["approved","rejected","verified","resolved","expired"].includes(row.status) ? "" : row.automation.paused?' · Waiting for staff review':kind==='applications' && row.automation.state==='staff_attention' && !row.automation.ticket && (socialOnly(row.website) || row.automation.followup)?' · New evidence triggers another review':' · Next check: '+new Date(row.automation.next_check_at).toLocaleString()}</p></section>}
             {kind === "applications" && (
               <>
                 {row.details?.applicant_update && (
@@ -561,7 +583,7 @@ export default function ReviewQueue({
                   "confirm_duplicates",
                   "I reviewed potential duplicates; this is a distinct listing.",
                 )}
-                {check(
+                {!socialOnly(row.website) && check(
                   "confirm_inquiry_contact",
                   "I verified the inquiry email. Enable only if the application explicitly opted in.",
                 )}
@@ -635,7 +657,7 @@ export default function ReviewQueue({
                 onChange={(e) => change(row.id, "status", e.target.value)}
               >
                 {(kind === "applications"
-                  ? ["pending", "needs_information", "approved", "rejected"]
+                  ? row.status==="expired" ? ["expired","pending"] : ["pending", "needs_information", "approved", "rejected"]
                   : [
                       "pending",
                       "needs_information",
@@ -752,9 +774,7 @@ export default function ReviewQueue({
       })}
       {!loading && !error && !visibleRows.length && (
         <p>
-          {filter === "open"
-            ? "No open requests in the queue."
-            : "No requests in the queue."}
+          {search || filter!=="open" ? "No requests match these filters." : "No open requests in the queue."}
         </p>
       )}
     </div>

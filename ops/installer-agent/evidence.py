@@ -1,10 +1,47 @@
 """Bounded public research using existing Google Places and Claude integrations."""
-import json, re, requests
+import hashlib, json, re, requests
+from urllib.parse import urlsplit, unquote
 from datetime import datetime,timezone
 from rules import collect_pages, same_name, host, fingerprint, utc, review_capabilities, norm, mobile, address_on_page, phone
 from pathlib import Path
 
 class EvidenceUnavailable(RuntimeError):pass
+def rendered_claim_contact(app,ev,imported):
+ # An operator can render an obscured mailbox. Keep every live page and
+ # require the same contact URL, current phone and full address on both.
+ if not re.fullmatch(r'claim-[a-f0-9-]{36}',str(app.get('id',''))) or app.get('consent_version')!='listing-claim-v1':return False
+ if not ev.get('pages') or imported.get('source')!='operator_public_website_capture':return False
+ if imported.get('input_fingerprint')!=fingerprint(app):return False
+ if not 0<=(datetime.now(timezone.utc)-utc(imported['checked_at'])).total_seconds()<86400:return False
+ pages=imported.get('pages')
+ if not isinstance(pages,list) or len(pages)!=1:return False
+ rendered=pages[0];url=rendered['url'];loc=urlsplit(url)
+ if (loc.scheme!='https' or loc.username or loc.password or loc.port not in (None,443)
+     or loc.query or loc.fragment or host(url)!=host(app['website'])
+     or not re.fullmatch(r'/(?:contact|contact-us)/?',loc.path,re.I)):return False
+ live=next((p for p in ev['pages'] if p['url']==url),None)
+ if not live or not re.fullmatch(r'[0-9a-f]{64}',rendered.get('sha256','')):return False
+ if hashlib.sha256(live['text'].encode()).hexdigest()!=imported.get('live_text_sha256'):return False
+ if not any('/cdn-cgi/l/email-protection' in l for l in live.get('links',[])):return False
+ if any(l.lower().startswith('mailto:') for l in live.get('links',[])):return False
+ for page in (live,rendered):
+  text=page['text']
+  if not isinstance(text,str) or len(text)>45000 or not address_on_page(app,text):return False
+  if not phone(app.get('phone')) or phone(app['phone']) not in {phone(m[0]) for m in re.finditer(r'(?:\+?1[\s.-]*)?\(?\d{3}\)?[\s.-]*\d{3}[\s.-]*\d{4}',text)}:return False
+ links={unquote(l[7:].split('?')[0]).lower() for l in rendered.get('links',[]) if l.lower().startswith('mailto:')}
+ if len(links)!=1:return False
+ email=next(iter(links))
+ if not re.fullmatch(r"[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}",email):return False
+ if not re.search(r'(?<![a-z0-9._%+@-])'+re.escape(email)+r'(?![a-z0-9._%+@-])',rendered['text'].lower()):return False
+ # Do not import free-form rendered text, applicant details or external links.
+ # The model and contact_basis must still independently recognize this inbox.
+ if len(live['text'])>21500:return False
+ live['text']+=' Public contact email shown on this page: '+email
+ live['links']=[*live.get('links',[]),'mailto:'+email]
+ ev['operator_snapshot']={k:imported[k] for k in ('checked_at','source','input_fingerprint','live_text_sha256')}
+ ev['operator_snapshot']['rendered_sha256']=rendered['sha256']
+ return True
+
 def response(r):
  if not r.ok:raise EvidenceUnavailable('provider_http_'+str(r.status_code))
  return r.json()
@@ -12,10 +49,16 @@ def gather(app,cfg):
  ev={'checked_at':datetime.now(timezone.utc).isoformat(),'pages':[],'errors':[]}
  key=cfg['google_key']
  query=app['business_name']+' '+app['city']+' '+app['state']
+ # Physical shop applications already supply this address for geocoding.
+ physical=bool(app.get('install_capabilities')) and not mobile(app)
+ if physical:query=app['business_name']+', '+', '.join(str(app[k]) for k in ('street_address','city','state','zip_code'))
  data=response(requests.post('https://places.googleapis.com/v1/places:searchText',
   headers={'X-Goog-Api-Key':key,'X-Goog-FieldMask':'places.id,places.displayName,places.formattedAddress,places.businessStatus,places.nationalPhoneNumber,places.websiteUri,places.googleMapsUri,places.location,places.types,places.pureServiceAreaBusiness'},
   json={'includePureServiceAreaBusinesses':mobile(app),'textQuery':query,'regionCode':'US','languageCode':'en','pageSize':3},timeout=25))
  matches=[p for p in data.get('places',[]) if same_name(app['business_name'],p.get('displayName',{}).get('text','')) or host(app['website'])==host(p.get('websiteUri',''))]
+ if physical:
+  # A single result can still be a namesake hundreds of miles away.
+  matches=[p for p in matches if address_on_page(app,p.get('formattedAddress',''))]
  if len(matches)>1:
   strict=[p for p in matches if phone(app['phone']) and phone(app['phone'])==phone(p.get('nationalPhoneNumber')) and host(app['website'])==host(p.get('websiteUri','')) and (mobile(app) or address_on_page(app,p.get('formattedAddress','')))]
   if len(strict)==1:matches=strict
@@ -35,9 +78,11 @@ def gather(app,cfg):
  # Optional, operator-collected public snapshot for a site inaccessible from the VPS.
  # The timer never creates these; imports expire after 24h and bind to exact input.
  snapshot=Path(cfg.get('evidence_import_dir','/root/installer-operations/agent/imports'))/(app['id']+'.json')
+ if ev['pages'] and app['id'].startswith('claim-') and snapshot.is_file():
+  rendered_claim_contact(app,ev,json.loads(snapshot.read_text()))
  if not ev['pages'] and snapshot.exists():
   imported=json.loads(snapshot.read_text());age=(datetime.now(timezone.utc)-utc(imported['checked_at'])).total_seconds()
-  if imported.get('input_fingerprint')==fingerprint(app) and 0<=age<86400 and imported.get('source')=='operator_public_website_capture':
+  if 'live_text_sha256' not in imported and imported.get('input_fingerprint')==fingerprint(app) and 0<=age<86400 and imported.get('source')=='operator_public_website_capture':
    pages=imported.get('pages',[])
    if pages and len(pages)<=4 and all(host(p['url'])==host(app['website']) and len(p['text'])<=45000 for p in pages):
     ev['pages']=pages;ev['operator_snapshot']={'checked_at':imported['checked_at'],'source':imported['source']}

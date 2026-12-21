@@ -36,6 +36,7 @@ export default function ApplyPage() {
     other_service: "",
     years_in_business: "",
     google_business_url: "",
+    installation_evidence: "",
     description: "",
     vehicle_brands: "",
     how_heard: "",
@@ -50,6 +51,9 @@ export default function ApplyPage() {
 
   const requestId = useRef("");
   const [receipt, setReceipt] = useState<any>(null);
+  const [matches,setMatches] = useState<any[]>([]);
+  const [confirmation,setConfirmation] = useState("");
+  const [different,setDifferent] = useState(false);
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState(false);
   const [error, setError] = useState("");
@@ -99,6 +103,7 @@ export default function ApplyPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...formData,
+          ...(different && confirmation ? { distinct_location: confirmation } : {}),
           request_id: requestId.current,
           years_in_business: formData.years_in_business
             ? parseInt(formData.years_in_business)
@@ -108,6 +113,13 @@ export default function ApplyPage() {
 
       const result = await response.json();
 
+      if (response.status === 409 && result.matches?.length) {
+        setMatches(result.matches);
+        setConfirmation(result.confirmation);
+        setDifferent(false);
+        measurement.event("validation");
+        return;
+      }
       if (!response.ok) {
         throw new Error(result.error || "Failed to submit application");
       }
@@ -414,7 +426,9 @@ export default function ApplyPage() {
                     Web Presence
                   </h2>
                   <p className="text-sm text-gray-400 mb-6">
-                    At least one is required
+                    Add at least one link. If you use Instagram or Facebook only,
+                    include a business profile and examples of installations below.
+                    Staff can check your services through an independent business contact.
                   </p>
 
                   <div className="grid grid-cols-1 gap-6">
@@ -663,6 +677,12 @@ export default function ApplyPage() {
                 </div>
 
                 {/* Honeypot field (hidden) */}
+                <section className="rounded-xl border bg-white p-6 space-y-2">
+                  <label htmlFor="installation-evidence" className="font-semibold text-gray-900">Installation examples or service page (optional)</label>
+                  <p className="text-sm text-gray-700">Share a public service page or a recent job showing the work your shop performs. If you only use social media, add your business profile above so staff can verify your shop independently. Keep documents and private links out of this field.</p>
+                  <input id="installation-evidence" type="url" placeholder="https://" className="input-field w-full" maxLength={500}
+                    value={formData.installation_evidence} onChange={e=>setFormData({...formData,installation_evidence:e.target.value})}/>
+                </section>
                 <OwnerDetailsFields
                   values={formData}
                   onChange={(key, value) =>
@@ -766,6 +786,16 @@ export default function ApplyPage() {
                   </div>
                 )}
 
+                {matches.length > 0 && <section role="alert" className="rounded-xl border border-amber-300 bg-amber-50 p-5 text-slate-900 space-y-3">
+                  <h2 className="text-lg font-semibold">Is this your shop?</h2>
+                  <p>We found a possible match. No new application has been submitted.</p>
+                  {matches.map(s=><div key={s.id} className="flex flex-wrap gap-3">
+                    <a href={"/installer/"+encodeURIComponent(s.slug)} target="_blank" rel="noopener noreferrer" className="underline">{s.business_name} · {s.city}, {s.state}</a>
+                    <a className="underline font-semibold" href={"/claim?shop="+encodeURIComponent(s.id)}>Claim or correct this listing</a>
+                  </div>)}
+                  <label className="flex items-start gap-2"><input type="checkbox" checked={different} onChange={e=>setDifferent(e.target.checked)} className="mt-1"/>
+                    This application is for a different shop or a separate location. Submit it for verification.</label>
+                </section>}
                 {/* Submit Button */}
                 <div className="text-center">
                   <button
@@ -773,7 +803,7 @@ export default function ApplyPage() {
                     disabled={loading}
                     className="btn-primary px-8 py-3 disabled:opacity-50 disabled:cursor-not-allowed"
                   >
-                    {loading ? "Submitting..." : "Submit Application"}
+                    {loading ? "Checking..." : matches.length && !different ? "Check details again" : "Submit Application"}
                   </button>
                 </div>
               </form>

@@ -24,6 +24,8 @@ const MISSING: Record<string, string> = {
 };
 export const RECOVERY_SELECT = `SELECT c.*,a.state AS automation_state,a.paused,a.evidence,a.next_check_at,
  x.actor AS assignment_actor,x.assigned_to,a.owner_name,
+ EXISTS(SELECT 1 FROM directory_notifications n WHERE lower(n.recipient)=lower(c.email)
+   AND n.state IN ('held','not_delivered','uncertain','failed')) AS failed_delivery,
  EXISTS(SELECT 1 FROM installers shop WHERE shop.id=c.installer_id AND shop.status='active') AS active_listing,
  v.id AS proof_id,v.expires_at AS proof_expires_at,v.consumed_at,v.cancelled_at,
  (SELECT MAX(created_at) FROM directory_claim_recovery_requests WHERE claim_id=c.id) AS last_recovery_at,
@@ -48,7 +50,13 @@ export function claimRecoveryStatus(row: any, now = Date.now()) {
   const cooldown =
     !!row.last_recovery_at &&
     now - new Date(row.last_recovery_at).getTime() < 86400000;
-  const allowed =
+  const callbackRequested=!!row.evidence?.callback_requested;
+  const callbackAvailable=!!(row.failed_delivery || decision.reason==="delivery_hold" || decision.reason==="business_contact_not_corroborated" || expired)
+    && row.status==="needs_information" && ((!!row.paused && row.automation_state==="staff_attention") ||
+      (row.failed_delivery && row.automation_state==="awaiting_business_confirmation"))
+    && !human && !authorityRisk && !row.ownership_conflict && !callbackRequested && !row.consumed_at
+    && row.consent_version==="listing-claim-v1";
+  const allowed = !callbackRequested && !row.failed_delivery &&
     ["pending", "needs_information"].includes(row.status) &&
     !human &&
     !authorityRisk &&
@@ -76,9 +84,11 @@ export function claimRecoveryStatus(row: any, now = Date.now()) {
   if (["verified", "resolved"].includes(row.status))
     next =
       "Your request has been reviewed. Any owner access and publication decisions are shown above.";
+  else if (callbackRequested) next="Your callback request is with staff. We will verify the shop through an independently published business number. Access stays on hold.";
   else if (human || row.ownership_conflict || authorityRisk)
     next =
       "B2B support must independently verify authority. Add relevant evidence below; this request cannot bypass staff review.";
+  else if (callbackAvailable && row.failed_delivery) next="Email delivery is on hold. Ask for an independent business callback below. A callback request does not grant access.";
   else if (waiting)
     next =
       "Open the private email and confirm your authority before the deadline. A delivered email alone does not approve ownership.";
@@ -111,10 +121,36 @@ export function claimRecoveryStatus(row: any, now = Date.now()) {
     next_step: next,
     missing: row.automation_state === "recovery_requested" ? [] : missing,
     expires_at: waiting ? row.proof_expires_at : null,
+    can_callback: callbackAvailable,
+    callback_requested: callbackRequested,
     can_renew: allowed && expired,
     can_requeue: allowed && !expired,
     last_recovery_at: row.last_recovery_at || null,
   };
+}
+// This request cannot supply a phone number, replace the mailbox or grant access.
+export async function requestCallback(c:PoolClient,id:string,requestId:string) {
+  const key="claim:"+id;
+  await c.query("SELECT task_key FROM directory_action_assignments WHERE task_key=$1 FOR UPDATE",[key]);
+  await c.query("SELECT task_key FROM directory_automation_cases WHERE task_key=$1 FOR UPDATE",[key]);
+  const row=(await c.query(RECOVERY_SELECT+" WHERE c.id=$1",[id])).rows[0];
+  if (row?.evidence?.callback_requested?.id===requestId) return;
+  if (!row || !claimRecoveryStatus(row).can_callback) throw new InputError("Contact B2B support for an independent authority review.",409);
+  const note="Callback requested. Independently source the shop phone and confirm the caller's authority with the business. Record the evidence before any access decision. Keep email holds in place.";
+  await c.query("UPDATE directory_claim_verifications SET cancelled_at=NOW() WHERE claim_id=$1 AND consumed_at IS NULL AND cancelled_at IS NULL",[id]);
+  await c.query(`UPDATE directory_notifications SET state='expired',updated_at=NOW(),last_error='Independent business callback requested'
+    WHERE outcome='ownership_verification' AND state IN ('pending','retry') AND record_id IN
+    (SELECT id::text FROM directory_claim_verifications WHERE claim_id=$1)`,[id]);
+  const updated=await c.query(`UPDATE directory_automation_cases SET next_step=$2,paused=true,state='staff_attention',
+    evidence=evidence||jsonb_build_object('callback_requested',jsonb_build_object('id',$3::text,'at',NOW())),
+    updated_at=NOW() WHERE task_key=$1 AND (paused AND state='staff_attention' OR state='awaiting_business_confirmation') AND owner_name=$4`,[key,note,requestId,ACTOR]);
+  if(!updated.rowCount) throw new InputError("Refresh the request and try again.",409);
+  await c.query(`INSERT INTO directory_action_assignments(task_key,kind,record_id,workflow,note,actor,due_at)
+    VALUES($1,'claim',$2,'open',$3,$4,NOW()+INTERVAL '1 day')
+    ON CONFLICT(task_key) DO UPDATE SET workflow='open',note=EXCLUDED.note,version=directory_action_assignments.version+1,
+      due_at=LEAST(directory_action_assignments.due_at,EXCLUDED.due_at),updated_at=NOW()
+      WHERE directory_action_assignments.actor=$4 AND directory_action_assignments.assigned_to IS NULL`,[key,id,note,ACTOR]);
+  await c.query("INSERT INTO directory_review_audit(kind,record_id,actor,action,note) VALUES('claim',$1,'Applicant via private link','callback_requested',$2)",[id,note]);
 }
 // Caller holds the claim advisory lock and row lock. Staff ownership always wins.
 export async function requestClaimRecovery(

@@ -34,7 +34,7 @@ const req = (body) =>
 async function run() {
   try {
     await admin.query(`CREATE SCHEMA ${schema}`);
-    for (const table of ["applications", "directory_claims", "installers", "directory_automation_cases", "directory_action_assignments", "directory_claim_recovery_requests", "directory_claim_verifications", "directory_owner_grants"])
+    for (const table of ["applications", "directory_claims", "installers", "directory_automation_cases", "directory_action_assignments", "directory_claim_recovery_requests", "directory_claim_verifications", "directory_owner_grants", "directory_notifications"])
       await admin.query(
         `CREATE TABLE ${schema}.${table} (LIKE public.${table} INCLUDING DEFAULTS)`,
       );

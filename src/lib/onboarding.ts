@@ -204,6 +204,7 @@ export function applicationInput(body: any) {
       facebook,
       years_in_business: years == null || years === "" ? null : Number(years),
       google_business_url: webLink(body.google_business_url, "Google business"),
+      ...(body.installation_evidence ? {installation_evidence:webLink(body.installation_evidence,"installation examples")}:{}),
       description: textField(body.description, "description", 0, 1500),
       vehicle_brands: textField(body.vehicle_brands, "vehicle brands", 0, 500),
       how_heard: textField(body.how_heard, "referral", 0, 120),

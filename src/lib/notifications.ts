@@ -47,6 +47,9 @@ export function notificationMessage(row: Record<string, any>) {
     received: "Request received",
     pending: "Review pending",
     needs_information: "Additional information needed",
+    application_reminder: "Complete your shop application",
+    application_final: "Final reminder for your shop application",
+    expired: "Application expired",
     approved: "Listing approved",
     verified: "Ownership review verified",
     resolved: "Listing review completed",
@@ -65,6 +68,9 @@ export function notificationMessage(row: Record<string, any>) {
     owner_login:
       "Use the private link below to manage your shop. It expires 30 minutes after being requested and works once. If you did not request this, ignore this message. Do not forward the link.",
     received: `We saved your ${type}. The Vicrez installer team will review it. Submission does not grant ownership access or guarantee a listing.`,
+    application_reminder: "We still need information to review your listing. Use the private status link or reply with your reference. After 14 days without a response your application can expire. You can reopen it with updated details.",
+    application_final: "Please send the missing information within seven days. Without a response your application may expire. You can reopen it through the same private status page.",
+    expired: "You can reopen your application with new information through your private status link.",
     needs_information:
       "The reviewer needs additional information before continuing. Open your private status link for the current request. Reply to this email with the reference below if you need help.",
     approved:
@@ -183,6 +189,33 @@ export async function processNotifications(
     )
   ).rows;
   for (const row of rows) {
+    if(row.kind==="application" && ["application_reminder","application_final"].includes(row.outcome)) {
+      const eligible=(await pool.query(
+        `SELECT 1 FROM applications a JOIN directory_automation_cases v ON v.task_key='application:'||a.id
+        JOIN directory_action_assignments x ON x.task_key=v.task_key
+        JOIN directory_notifications initial ON initial.id::text=v.evidence->'followup'->>'notice'
+        JOIN directory_notifications msg ON msg.id=$1
+        WHERE a.id=msg.record_id AND a.application_id=msg.reference AND lower(a.email)=lower(msg.recipient)
+          AND msg.state='sending' AND msg.created_at>NOW()-INTERVAL '2 hours'
+          AND msg.event_key=v.task_key||':followup:'||initial.id::text||':'||msg.outcome
+          AND initial.record_id=a.id AND initial.kind='application' AND initial.state='delivered'
+          AND initial.delivered_at IS NOT NULL AND initial.outcome='needs_information'
+          AND initial.public_message=a.public_message AND lower(initial.recipient)=lower(a.email)
+          AND a.status='needs_information' AND a.installer_id IS NULL AND a.reviewer='Vicrez Installer Agent (AI)'
+          AND v.owner_name=a.reviewer AND NOT v.paused AND v.state IN ('needs_information','staff_attention')
+          AND v.fingerprint=v.evidence->'followup'->>'fingerprint' AND NOT (v.evidence ? 'reply')
+          AND NOT (a.details ? 'applicant_update') AND v.zendesk_ticket_id IS NULL
+          AND x.assigned_to IS NULL AND x.actor=a.reviewer AND x.workflow IN ('open','waiting')
+          AND EXISTS(SELECT 1 FROM directory_operation_runs WHERE name='installer-support-sync' AND ok AND checked_at>NOW()-INTERVAL '75 minutes')
+          AND NOT EXISTS(SELECT 1 FROM directory_review_audit h WHERE h.kind='application' AND h.record_id=a.id
+            AND h.action IN ('information_supplied','support_reply_linked','reopened'))
+          AND NOT EXISTS(SELECT 1 FROM directory_notifications n WHERE lower(n.recipient)=lower(a.email)
+            AND n.state IN ('not_delivered','held','failed','uncertain'))`,[row.id])).rowCount;
+      if(!eligible) {
+        await pool.query("UPDATE directory_notifications SET state='expired',lease_until=NULL,last_error='Application follow-up no longer eligible',updated_at=NOW() WHERE id=$1 AND state='sending'",[row.id]);
+        continue;
+      }
+    }
     if (row.kind === "owner-setup") {
       const s = (
         await pool.query(

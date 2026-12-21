@@ -26,24 +26,26 @@ const recovery = load("lib/claim-recovery.ts", mocks),
 async function seed() {
   const s = crypto.randomUUID(),
     c = crypto.randomUUID(),
-    v = crypto.randomUUID();
+    v = crypto.randomUUID(),
+    // Reusing a real recipient across unrelated fixtures triggers the inbox hold.
+    email = "owner-"+s+"@shop.test";
   await pool.query(
-    `INSERT INTO installers(id,legacy_id,business_name,slug,street_address,city,state,zip_code,phone,email,website,install_capabilities,source,status,date_added,updated_at) VALUES($1,$1,'QA Recovery Shop',$1,'123 Main Rd','Charlotte','NC','28217','9805551234','owner@shop.test','https://shop.test',ARRAY['vinyl-wrap'],'QA','active',NOW()::text,NOW())`,
-    [s],
+    `INSERT INTO installers(id,legacy_id,business_name,slug,street_address,city,state,zip_code,phone,email,website,install_capabilities,source,status,date_added,updated_at) VALUES($1,$1,'QA Recovery Shop',$1,'123 Main Rd','Charlotte','NC','28217','9805551234',$2,'https://shop.test',ARRAY['vinyl-wrap'],'QA','active',NOW()::text,NOW())`,
+    [s,email],
   );
   await pool.query(
-    `INSERT INTO directory_claims(id,request_id,payload_hash,installer_id,name,email,relationship,correction,consent_version,status,reviewer) VALUES($1,$1,'qa-payload',$2,'QA Owner','owner@shop.test','owner','Correct shop information','qa-v1','needs_information',$3)`,
-    [c, s, actor],
+    `INSERT INTO directory_claims(id,request_id,payload_hash,installer_id,name,email,relationship,correction,consent_version,status,reviewer) VALUES($1,$1,'qa-payload',$2,'QA Owner',$4,'owner','Correct shop information','qa-v1','needs_information',$3)`,
+    [c, s, actor,email],
   );
   await pool.query(
     `INSERT INTO directory_automation_cases(task_key,kind,record_id,owner_name,escalation_owner,state,next_step,next_check_at,evidence,paused) VALUES($1,'claim',$2,$3,'QA','staff_attention','Needs proof',NOW(),' {"decision":{"reason":"proof_expired_or_request_changed"}}',true)`,
     ["claim:" + c, c, actor],
   );
   await pool.query(
-    `INSERT INTO directory_claim_verifications(id,claim_id,recipient,claim_payload_hash,shop_snapshot,evidence,expires_at,cancelled_at) SELECT $1,$2,'owner@shop.test','qa-payload',directory_shop_identity(i),'{}',NOW()-INTERVAL '1 hour',NOW() FROM installers i WHERE i.id=$3`,
-    [v, c, s],
+    `INSERT INTO directory_claim_verifications(id,claim_id,recipient,claim_payload_hash,shop_snapshot,evidence,expires_at,cancelled_at) SELECT $1,$2,$4,'qa-payload',directory_shop_identity(i),'{}',NOW()-INTERVAL '1 hour',NOW() FROM installers i WHERE i.id=$3`,
+    [v, c, s,email],
   );
-  return { s, c, v };
+  return { s, c, v, email };
 }
 async function recover(x, id = crypto.randomUUID(), kind = "renewal") {
   const c = await pool.connect();
@@ -131,7 +133,7 @@ test("real SQL: staff takeover, conflicting and revoked grants block recovery", 
         [
           crypto.randomUUID(),
           x.s,
-          mode === "conflict" ? "different@shop.test" : "owner@shop.test",
+          mode === "conflict" ? "different@shop.test" : x.email,
           x.c,
           mode !== "revoked",
         ],
@@ -201,12 +203,12 @@ async function ownerSeed() {
   const x = await seed(),
     id = crypto.randomUUID();
   await pool.query(
-    `INSERT INTO directory_owner_grants(id,installer_id,email,name,evidence_kind,evidence_id,actor,note) VALUES($1,$2,'owner@shop.test','QA','claim',$3,'QA','QA only')`,
-    [id, x.s, x.c],
+    `INSERT INTO directory_owner_grants(id,installer_id,email,name,evidence_kind,evidence_id,actor,note) VALUES($1,$2,$4,'QA','claim',$3,'QA','QA only')`,
+    [id, x.s, x.c,x.email],
   );
   return {
     ...x,
-    owner: { id, installer_id: x.s, email: "owner@shop.test", version: 1 },
+    owner: { id, installer_id: x.s, email: x.email, version: 1 },
   };
 }
 async function startSetup(x) {
