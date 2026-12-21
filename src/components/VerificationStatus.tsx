@@ -62,7 +62,7 @@ export default function VerificationStatus({
       )}
       <p className="text-sm">
         {kind === "applications"
-          ? "New submissions come first. The agent checks identity, published services and a storefront or mobile service area. After two unchanged reviews, staff can review the case while weekly checks continue."
+          ? "New submissions come first. The agent checks identity, published services and a storefront or mobile service area. Staff review inconclusive evidence. Eligible shops receive reminders after three and seven days. A response or delivery hold stops the reminders."
           : "Owner access requires a verified business contact and explicit confirmation through a private email link. Conflicting claims, unrelated contacts and expired proof stay with staff. Requested public edits require a separate review."}
       </p>
       {data?.metrics && (

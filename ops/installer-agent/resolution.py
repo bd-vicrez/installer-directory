@@ -7,7 +7,13 @@ from psycopg2.extras import RealDictCursor,Json
 from rules import ACTOR,phone,host,street_key,same_name,norm,exact_duplicate,same_location,fingerprint,utc
 
 SUPPORT='b2bsupport@vicrezcom.zendesk.com'
-REF=re.compile(r'\b(?:APP-\d{6,10}|CLM-[a-f0-9]{8})\b',re.I)
+REF=re.compile(r'\b(?:APP-(?:[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}|\d{6,10})|CLM-[a-f0-9]{8})\b(?!-)',re.I)
+def reference_match(rec,refs):
+ # Legacy status links displayed the UUID. Require a unique association plus
+ # the usual requester, channel, address and timestamp checks.
+ allowed={rec['ref'].upper()}
+ if rec.get('kind')=='application' and rec.get('id'):allowed.add('APP-'+rec['id'].upper())
+ return bool(refs) and refs<=allowed
 def now():return datetime.now(timezone.utc)
 
 def related(a,b):
@@ -47,7 +53,7 @@ def matched_reply(rec,t,user,comments):
  if not candidates:return
  last=max(candidates,key=lambda x:(x['created_at'],x['id']))
  refs={r.upper() for r in REF.findall(' '.join([t.get('subject') or '',t.get('description') or '',last.get('plain_body') or '']))}
- if refs!={rec['ref']}:return
+ if not reference_match(rec,refs):return
  info={'ticket':int(t['id']),'comment':int(last['id']),'at':last['created_at']}
  # Recheck only a public same-site service page. Never fetch a ticket link,
  # attachment, redirector, query, status token, account or private path.
@@ -77,8 +83,11 @@ def record_reply(agent,r,v):
    old=c['evidence'].get('reply') or {}
    if old and (old['at'],old['comment'])>=(v['at'],v['comment']):return False
    wake=(r['kind']=='application' and not c['paused'])
+   if wake:
+    q.execute("""UPDATE directory_notifications SET state='expired',updated_at=NOW(),last_error='Matched business reply'
+     WHERE kind='application' AND record_id=%s AND outcome IN ('application_reminder','application_final') AND state IN ('pending','retry')""",(r['id'],))
    step='Review B2B ticket #'+str(v['ticket'])+'. '+('Verify public evidence before deciding.' if wake else 'Independent verification is still required. Existing access holds remain in force.')
-   q.execute("""UPDATE directory_automation_cases SET zendesk_ticket_id=%s,evidence=evidence||%s,
+   q.execute("""UPDATE directory_automation_cases SET zendesk_ticket_id=%s,evidence=(evidence-'followup')||%s,
      next_step=%s,next_check_at=CASE WHEN %s THEN NOW()-INTERVAL '1 minute' ELSE next_check_at END,updated_at=NOW() WHERE task_key=%s""",
      (v['ticket'],Json({'reply':v}),step,wake,key))
    q.execute("""INSERT INTO directory_review_audit(kind,record_id,actor,action,note,after_data)
@@ -114,7 +123,7 @@ def sync(agent,seed=None):
  linked=0;pending=[]
  for t in tickets.values():
   refs={x.upper() for x in REF.findall((t.get('subject') or '')+' '+(t.get('description') or ''))}
-  matching=[r for r in opened if refs=={r['ref']}]
+  matching=[r for r in opened if reference_match(r,refs)]
   if len(matching)!=1 or not t.get('requester_id'):continue
   rec=matching[0]
   user=get('users/%d.json'%t['requester_id'])['user']

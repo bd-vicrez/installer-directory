@@ -1,3 +1,4 @@
+import { socialOnly } from "./application-review-flow";
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { InputError, textField, ownerDetails } from "./onboarding";
@@ -39,11 +40,15 @@ export async function reviewApplication(
       status !== "rejected"
     )
       throw new InputError("Reopen this application before approval.", 409);
+    if (app.status==="expired" && status!=="pending")
+      throw new InputError("Reopen this application before review.",409);
     let installerId = app.installer_id,
       slug = "";
     if (status === "approved") {
       if (app.details?.mobile_service === true)
         throw new InputError("Mobile listings require automated service-area verification. Never enter a street address to bypass this check.", 409);
+      if(socialOnly(app.website) && (body.confirm_alternate!==true || String(body.note || "").trim().length<30 || body.note===app.review_note))
+        throw new InputError("Record an independent contact source, verification date and installation evidence before approving a social-only shop.");
       const loc = app.location_evidence;
       if (
         !loc?.eligible ||
@@ -67,7 +72,7 @@ export async function reviewApplication(
           .replace(/^-|-$/g, "") +
         "-" +
         installerId.slice(0, 8);
-      const inquiry =
+      const inquiry = !socialOnly(app.website) &&
         app.details?.inquiry_consent === true &&
         body.confirm_inquiry_contact === true;
       const publish = body.confirm_publish === true;

@@ -118,7 +118,7 @@ RECHECK=SELECT+""" JOIN directory_automation_cases a ON a.task_key='claim:'||c.i
  AND c.reviewer=%s AND a.owner_name=%s AND x.actor=%s AND x.assigned_to IS NULL
  AND a.paused AND a.state='staff_attention' AND a.next_check_at<=NOW()
  AND a.evidence->'decision'->>'reason' IN ('business_evidence_incomplete','business_contact_not_corroborated')
- AND NOT (a.evidence ? 'automatic_recheck')
+ AND NOT (a.evidence ? 'automatic_recheck') AND NOT (a.evidence ? 'callback_requested')
  AND i.status='active' AND trim(i.website)<>'' AND trim(i.phone)<>'' AND trim(i.street_address)<>''
  AND trim(i.city)<>'' AND trim(i.state)<>'' AND trim(i.zip_code)<>''
  AND NOT EXISTS(SELECT 1 FROM directory_claim_verifications p WHERE p.claim_id=c.id)
@@ -158,7 +158,7 @@ def run(agent):
   LEFT JOIN directory_action_assignments x ON x.task_key='claim:'||c.id
   WHERE {PROOF_CANDIDATE} AND c.status IN ('pending','needs_information') AND (c.reviewer='' OR c.reviewer=%s)
    AND (x.actor IS NULL OR x.actor=%s) AND x.assigned_to IS NULL AND NOT COALESCE(a.paused,false)
-  ORDER BY (a.task_key IS NULL) DESC,a.updated_at NULLS FIRST,c.submitted_at LIMIT 500""",(ACTOR,ACTOR))
+  ORDER BY (a.task_key IS NULL) DESC,(a.state='recovery_requested') DESC,a.updated_at NULLS FIRST,c.submitted_at LIMIT 500""",(ACTOR,ACTOR))
  used=agent.query("SELECT count(*) n FROM directory_automation_attempts WHERE created_at>=date_trunc('day',NOW())")[0]['n'];attempted=0
  for c in rows:
   prior=agent.case('claim:'+c['id']);fp=fingerprint(c)
@@ -186,4 +186,6 @@ def run(agent):
       q.execute('SELECT paused,state FROM directory_automation_cases WHERE task_key=%s FOR UPDATE',(key,));case=q.fetchone()
       if fresh and fresh['status'] in ('pending','needs_information') and fingerprint(fresh)==fp and (not fresh['reviewer'] or fresh['reviewer']==ACTOR) and (not assignment or (assignment['actor']==ACTOR and not assignment['assigned_to'])) and (not case or not case['paused']):
        agent.save_case(q,'claim',c['id'],'recovery_requested' if case and case['state']=='recovery_requested' else 'retry','Evidence source unavailable; retry after one hour. No owner access granted.',stamp()+timedelta(hours=1),fp,{'error':type(e).__name__})
- recheck_holds(agent,min(agent.cfg['max_ai_reviews_per_day']-used,max(1,agent.cfg['max_applications_per_run']//2)-attempted))
+ # Keep a fifth of the shared daily allowance for fresh work instead of background rechecks.
+ reserve=agent.cfg['max_ai_reviews_per_day']//5
+ recheck_holds(agent,min(agent.cfg['max_ai_reviews_per_day']-used-reserve,max(1,agent.cfg['max_applications_per_run']//2)-attempted))

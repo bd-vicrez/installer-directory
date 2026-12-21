@@ -2,17 +2,18 @@
 import { useRef, useState } from "react";
 import { QUOTE_SUPPORT_EMAIL } from "@/lib/quote-contact";
 export default function ClaimRecovery({
-  recovery,
+  recovery, reference,
   onSaved,
 }: {
   recovery: any;
+  reference?: string;
   onSaved: () => Promise<void>;
 }) {
   const [busy, setBusy] = useState(false),
     [message, setMessage] = useState(""),
     [error, setError] = useState("");
   const attempt = useRef("");
-  async function renew() {
+  async function renew(callback=false) {
     setBusy(true);
     setError("");
     if (!attempt.current) attempt.current = crypto.randomUUID();
@@ -22,7 +23,7 @@ export default function ClaimRecovery({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           token: window.location.hash.slice(1),
-          confirm: true,
+          confirm: true, callback,
           request_id: attempt.current,
         }),
       });
@@ -53,6 +54,10 @@ export default function ClaimRecovery({
       {recovery.expires_at && (
         <p>Confirm by {new Date(recovery.expires_at).toLocaleString()}.</p>
       )}
+      {recovery.can_callback && <div className="space-y-2">
+        <p>Staff will find the business phone independently. Keep your request reference handy. This cannot change your contact details or give you access.</p>
+        <button type="button" className="btn-secondary" disabled={busy} onClick={()=>void renew(true)}>Request a business callback</button>
+      </div>}
       {recovery.can_renew && (
         <button
           type="button"
@@ -73,7 +78,7 @@ export default function ClaimRecovery({
         Need help?{" "}
         <a
           className="underline break-all"
-          href={"mailto:" + QUOTE_SUPPORT_EMAIL}
+          href={"mailto:" + QUOTE_SUPPORT_EMAIL+(reference?"?subject="+encodeURIComponent("Shop verification "+reference):"")}
         >
           {QUOTE_SUPPORT_EMAIL}
         </a>

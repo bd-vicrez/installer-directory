@@ -4,7 +4,7 @@ import { readSmallJson, readStatusToken, InputError } from "@/lib/onboarding";
 import { ownerOrigin, ownerError, OWNER_HEADERS } from "@/lib/owner-access";
 import { withinRateLimit, UUID } from "@/lib/directory-rfq";
 import { readClaimVerificationToken } from "@/lib/claim-verification";
-import { requestClaimRecovery } from "@/lib/claim-recovery";
+import { requestClaimRecovery, requestCallback } from "@/lib/claim-recovery";
 export async function POST(request: NextRequest) {
   let c;
   try {
@@ -13,6 +13,7 @@ export async function POST(request: NextRequest) {
     if (b.confirm !== true || !UUID.test(b.request_id || ""))
       throw new InputError("Confirm your request for a fresh review.");
     let id: string;
+    if (b.callback===true && b.proof_token) throw new InputError("Use the original private status link.");
     if (b.proof_token) {
       const p = (
         await getPool().query(
@@ -41,12 +42,13 @@ export async function POST(request: NextRequest) {
     await c.query("SELECT id FROM directory_claims WHERE id=$1 FOR UPDATE", [
       id,
     ]);
-    await requestClaimRecovery(c, id, b.request_id, "renewal");
+    if(b.callback===true) await requestCallback(c,id,b.request_id);
+    else await requestClaimRecovery(c, id, b.request_id, "renewal");
     await c.query("COMMIT");
     return NextResponse.json(
       {
         success: true,
-        message:
+        message: b.callback===true ? "Your business callback is queued for staff. No ownership or email changes were made." :
           "A fresh evidence review is queued. A new verification email will be sent only if the checks pass. Owner access remains unapproved.",
       },
       { headers: OWNER_HEADERS },

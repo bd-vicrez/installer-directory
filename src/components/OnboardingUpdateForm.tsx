@@ -47,6 +47,7 @@ export default function OnboardingUpdateForm({
       changes,
       agreement,
       revision: request.revision,
+      ...(request.status==="expired" ? {reopen:true}:{}),
       ...(business.mobile_service ? { mobile_service: true } : {}),
     };
     const fingerprint = JSON.stringify(data);
@@ -99,7 +100,7 @@ export default function OnboardingUpdateForm({
       className="border rounded-xl p-5 space-y-4"
       aria-label="Add requested information"
     >
-      <h2 className="text-xl font-semibold">Add requested information</h2>
+      <h2 className="text-xl font-semibold">{request.status==="expired" ? "Reopen with new information" : "Add requested information"}</h2>
       <p className="text-sm">
         Answer the review questions above. Updates stay attached to this request
         and require review before any listing or access changes.
@@ -227,7 +228,7 @@ export default function OnboardingUpdateForm({
           </p>
         )}
         <button disabled={busy} className="btn-primary w-full">
-          {busy ? "Saving update…" : "Send information for review"}
+          {busy ? "Saving update…" : request.status==="expired" ? "Reopen and send for review" : "Send information for review"}
         </button>
       </form>
     </section>

@@ -212,4 +212,71 @@ class DatabaseTest(unittest.TestCase):
     x.applications()
     self.assertEqual(x.report['applications'][-1]['reference'],'QA-'+old['id'])
   finally:x.db.close()
+
+ def cycle(self):
+  import followups
+  a,e=seed();x=make_agent();self.addCleanup(x.db.close)
+  x.cfg['contact_health_sendgrid_key']='qa'
+  x.commit_application(a,fingerprint(a),{}, {})
+  x.query("update directory_notifications set state='delivered',delivered_at=now()-interval '1 minute' where kind='application'")
+  x.zd=lambda *args,**kw: type('Reply',(),{'status_code':200,'json':lambda s:{'results':[]}})()
+  now=x.query("select now() t")[0]['t']
+  def at(day):
+   from datetime import timedelta
+   with patch('followups.now',return_value=now+timedelta(days=day)),patch('followups.contact_health.suppression_snapshot',return_value=({a['email']:[]},[])):
+    return followups.run(x)
+  def deliver(which,day):
+   from datetime import timedelta
+   x.query("update directory_notifications set state='delivered',delivered_at=%s where outcome=%s",(now+timedelta(days=day),which))
+  return a,x,at,deliver
+ def test_cycle_starts_today_uses_confirmed_delivery_and_expires_once(self):
+  a,x,at,deliver=self.cycle()
+  x.query("update directory_notifications set delivered_at=now()-interval '85 days'")
+  self.assertEqual(at(0)['completed'],1)
+  self.assertEqual(at(2)['due'],0)
+  self.assertEqual(at(3)['completed'],1)
+  self.assertEqual(at(3)['due'],0)
+  self.assertEqual(at(8)['due'],0)
+  deliver('application_reminder',7)
+  self.assertEqual(at(8)['due'],0)
+  self.assertEqual(at(10)['completed'],1)
+  self.assertEqual(at(14)['due'],0)
+  deliver('application_final',10)
+  self.assertEqual(at(16)['due'],0)
+  self.assertEqual(at(17)['completed'],1)
+  self.assertEqual(at(26)['due'],0)
+  self.assertEqual(x.query("select status from applications")[0]['status'],'expired')
+  self.assertTrue(x.case('application:'+a['id'])['paused'])
+  self.assertEqual(x.query("select count(*) n from directory_notifications where state='pending'")[0]['n'],0)
+  self.assertEqual(x.query("select count(*) n from directory_review_audit where action like 'followup_%%'")[0]['n'],4)
+  self.assertFalse(x.query("select id from installers"))
+ def test_delivery_failure_suppression_staff_change_and_answer_all_stop_cycle(self):
+  a,x,at,_=self.cycle()
+  import followups
+  self.assertEqual(at(0)['completed'],1)
+  with patch("followups.contact_health.suppression_snapshot",return_value=({a['email']:['bounce']},[])),patch('followups.now',return_value=followups.now()+__import__('datetime').timedelta(days=4)):
+   self.assertEqual(followups.run(x)['blocked'],1)
+  for sql,undo in [
+    ("update directory_notifications set state='not_delivered' where outcome='received'","update directory_notifications set state='delivered'"),
+    ("update directory_automation_cases set paused=true","update directory_automation_cases set paused=false"),
+    ("update directory_action_assignments set actor='human'","update directory_action_assignments set actor='Vicrez Installer Agent (AI)'"),
+    ("update directory_automation_cases set zendesk_ticket_id=55","update directory_automation_cases set zendesk_ticket_id=null"),
+    ("update applications set phone='0000000000'","update applications set phone='980-555-1234'"),
+    ("update applications set details=details||'{\"applicant_update\":{}}'","update applications set details=details-'applicant_update'")]:
+   x.query(sql);self.assertEqual(at(4)['due'],0);x.query(undo)
+  self.assertEqual(at(4)['completed'],1)
+  import resolution
+  self.assertTrue(resolution.record_reply(x,{**a,'kind':'application','ref':'APP-100099'},{'ticket':7,'comment':5,'at':resolution.now().isoformat()}))
+  self.assertEqual(at(30)['due'],0)
+  self.assertEqual(x.query("select state from directory_notifications where outcome='application_reminder'")[0]['state'],'expired')
+ def test_staff_unchanged_checks_leave_capacity_for_fresh_work(self):
+  a,_=seed();x=make_agent();self.addCleanup(x.db.close)
+  x.cfg.update(max_applications_per_run=5,max_ai_reviews_per_day=20);x.report.update(applications=[])
+  x.commit_application(a,fingerprint(a),{}, {})
+  x.query("update directory_automation_cases set next_check_at=now()-interval '1 hour'")
+  x.query("insert into directory_automation_attempts(application_id) select 'q'||s from generate_series(1,16) s")
+  with patch('agent.gather',side_effect=AssertionError('no retries')) as p:x.applications();p.assert_not_called()
+  x.query("update applications set details=details||'{\"applicant_update\":{\"submitted_at\":\"new\"}}'")
+  with patch('agent.gather',return_value={}) as p:x.applications();p.assert_called_once()
+  self.assertFalse(x.report['errors'])
 if __name__=='__main__':unittest.main()

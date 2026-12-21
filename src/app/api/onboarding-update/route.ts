@@ -36,9 +36,8 @@ export async function POST(request: Request) {
       token.kind === "application" ? "applications" : "directory_claims";
     client = await getPool().connect();
     await client.query("BEGIN");
-    if (token.kind === "claim")
-      await client.query("SELECT pg_advisory_xact_lock(19313,hashtext($1))", [
-        "claim:" + token.id,
+    await client.query("SELECT pg_advisory_xact_lock(19313,hashtext($1))", [
+        token.kind+":" + token.id,
       ]);
     const row = (
       await client.query(`SELECT * FROM ${table} WHERE id=$1 FOR UPDATE`, [
@@ -68,7 +67,8 @@ export async function POST(request: Request) {
         { headers: { "Cache-Control": "no-store" } },
       );
     }
-    if (!["pending", "needs_information"].includes(row.status))
+    const reopen=token.kind==="application" && row.status==="expired" && body.reopen===true && !row.installer_id;
+    if (!reopen && !["pending", "needs_information"].includes(row.status))
       throw new InputError(
         "This request has already been decided. Use the listing claim option or contact support.",
         409,
@@ -105,11 +105,35 @@ export async function POST(request: Request) {
       mobile || ["street_address", "city", "state", "zip_code"].some((k) => k in changed)
     )
       sets.push("location_evidence=NULL", "location_confirmed_at=NULL");
+    if (reopen) {
+      const key="application:"+token.id;
+      const reset=await client.query(
+        `UPDATE directory_automation_cases z SET state='recovery_requested',paused=false,
+         next_check_at=NOW(),updated_at=NOW(),fingerprint='',evidence=evidence-'followup',
+         next_step='Applicant reopened with new information. Verify the business and all requested services again.'
+         WHERE task_key=$1 AND z.state='expired' AND z.paused AND z.owner_name=$2
+         AND z.evidence ? 'followup' AND NOT EXISTS(SELECT 1 FROM directory_action_assignments x
+         WHERE x.task_key=z.task_key AND (x.assigned_to IS NOT NULL OR x.actor<>$2 OR x.workflow NOT IN ('open','waiting'))) RETURNING record_id`,
+        [key,"Vicrez Installer Agent (AI)"]);
+      if (!reset.rowCount || row.reviewer!=="Vicrez Installer Agent (AI)") throw new InputError("B2B support must reopen this request.",409);
+      sets.push("status='pending'", "reviewer=''", "reviewed_at=NOW()", "public_message='Your application is back in review.'");
+      await client.query("UPDATE directory_action_assignments SET workflow='open',due_at=NOW(),version=version+1,updated_at=NOW(),note='Applicant reopened with new information.' WHERE task_key=$1",[key]);
+      await client.query("INSERT INTO directory_review_audit(kind,record_id,actor,action,note) VALUES('application',$1,'Applicant via private status link','reopened','Expired application reopened with new information.')",[token.id]);
+    }
     // The applicant cannot approve, change contact permission, ownership, or identity.
     await client.query(
       `UPDATE ${table} SET ${sets.join(",")} WHERE id=$1`,
       values,
     );
+    if (token.kind==="application") {
+      await client.query(`UPDATE directory_notifications SET state='expired',updated_at=NOW(),last_error='Applicant responded'
+        WHERE kind='application' AND record_id=$1 AND outcome IN ('application_reminder','application_final') AND state IN ('pending','retry')`,[token.id]);
+      if (reopen) {
+        // A status change fires the regular trigger. The private page already confirms reopening.
+        await client.query(`UPDATE directory_notifications SET state='expired',updated_at=NOW(),last_error='Reopening confirmed in private session'
+          WHERE kind='application' AND record_id=$1 AND outcome='pending' AND state='pending' AND created_at=NOW()`,[token.id]);
+      }
+    }
     await client.query(
       "INSERT INTO directory_onboarding_updates(id,kind,record_id,payload_hash,note,evidence_url,changes) VALUES($1,$2,$3,$4,$5,$6,$7)",
       [

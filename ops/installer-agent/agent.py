@@ -9,11 +9,14 @@ from psycopg2.extras import RealDictCursor, Json
 from rules import ACTOR, POLICY, fingerprint, phone, host, decide, group_inquiries, utc
 from evidence import gather, EvidenceUnavailable
 import contact_health
+import followups
 import resolution
 from rules import mobile
 import claims
 
 ROOT=Path(os.environ.get('INSTALLER_AGENT_HOME','/root/installer-operations/agent'))
+def cfg_enabled(cfg):
+ return cfg.get('application_followup_enabled') is True
 def safe_research_reason(error):
  # Never serialize request URLs, headers, credentials or arbitrary provider bodies.
  code=str(error)
@@ -104,19 +107,31 @@ class Agent:
    if self.human_owned(key) or (a['reviewer'] and a['reviewer']!=ACTOR) or (prior and (prior['paused'] or prior['owner_name']!=ACTOR)):continue
    if prior and prior['fingerprint']==fp and prior['next_check_at']>now():continue
    reply=((prior or {}).get('evidence') or {}).get('reply') or {}
-   a['_support_page']=reply.get('service_page')
+   a['_support_page']=reply.get('service_page') or (a.get('details') or {}).get('installation_evidence')
    a['_reply_version']=reply.get('comment')
-   if reviewed>=max(1,(self.cfg['max_applications_per_run']+1)//2) or used>=self.cfg['max_ai_reviews_per_day']:break
-   reviewed+=1;used+=1
-   if self.live:self.query('INSERT INTO directory_automation_attempts(application_id) VALUES(%s)',(a['id'],))
+   if reviewed>=max(1,(self.cfg['max_applications_per_run']+1)//2):break
+   if prior and prior['fingerprint']==fp and prior['state']=='staff_attention' and not reply:
+    if followups.social(a) or prior['evidence'].get('followup'):continue
+   limit=self.cfg['max_ai_reviews_per_day']
+   is_retry=prior and prior['fingerprint']==fp and prior['state']!='recovery_requested' and (not reply or reply.get('comment')==prior['evidence'].get('checked_reply'))
+   if used>=limit:break
+   if is_retry and used>=limit-limit//5:continue
    with self.db:
     with self.db.cursor(cursor_factory=RealDictCursor) as q:
      dupes=duplicate_rows(q,a);peers=resolution.siblings(q,a)
+   reviewed+=1
    try:
     older=resolution.older_copy(a,peers)
-    ev={'checked_at':now().isoformat(),'duplicates':dupes} if dupes or older else gather(a,self.cfg)
+    if dupes or older:
+     ev={'checked_at':now().isoformat(),'duplicates':dupes}
+    else:
+     used+=1
+     if self.live:self.query('INSERT INTO directory_automation_attempts(application_id) VALUES(%s)',(a['id'],))
+     ev=gather(a,self.cfg)
     decision=resolution.evaluate(a,ev,dupes,peers)
-    item={'reference':a['application_id'],'business':a['business_name'],'decision':decision,'public_message':public_decision(decision)}
+    public=followups.guidance(a,decision) if decision['reason']=='evidence_incomplete' else public_decision(decision)
+    if a['status']==decision['status']=='needs_information' and a.get('public_message'):public=a['public_message']
+    item={'reference':a['application_id'],'business':a['business_name'],'decision':decision,'public_message':public}
     if self.live:item['result']=self.commit_application(a,fp,ev,decision)
     self.report['applications'].append(item)
    except Exception as e:
@@ -152,6 +167,8 @@ class Agent:
     peers=resolution.siblings(q,fresh)
     d=resolution.evaluate(fresh,ev,duplicate_rows(q,fresh),peers)
     message=public_decision(d)
+    if d['status']=='needs_information' and d['reason']=='evidence_incomplete':
+     message=followups.guidance(fresh,d)
     # Don't re-mail changing internal check lists to a waiting shop.
     if fresh['status']==d['status']=='needs_information' and fresh.get('public_message'):
      message=fresh['public_message']
@@ -190,6 +207,12 @@ class Agent:
     info['checked_reply']=(prior_evidence.get('reply') or {}).get('comment')
     # Carry operator findings only on the same submission. They are private
     # context for staff and never feed the evidence checks or public message.
+    if d['status']=='needs_information' and d['reason']=='evidence_incomplete' and followups.social(fresh):
+     staff=True
+     step='Verify the shop via an independently sourced business number. Check the public profile, service location and completed installation work. Record the evidence before deciding.'
+    if (d['status']=='needs_information' and d['reason']=='evidence_incomplete' and prior_evidence.get('followup')
+        and case['fingerprint']==fp and not prior_evidence.get('reply')):
+     info['followup']=prior_evidence['followup']
     review=prior_evidence.get('independent_review')
     if (staff and isinstance(review,dict) and review.get('fingerprint')==fp
         and isinstance(review.get('summary'),str) and review['summary'].strip()):
@@ -417,7 +440,7 @@ class Agent:
    day=now().date().isoformat();self.query("INSERT INTO directory_notifications(event_key,kind,record_id,recipient,reference,outcome,public_message) VALUES(%s,'staff',%s,%s,%s,'staff_alert',%s) ON CONFLICT(event_key) DO NOTHING",('installer-agent:'+day,day,self.cfg['owner_email'],'AGENT-'+day,'The installer agent needs attention. Review the installer operations page and VPS agent report. '+json.dumps(details)))
  def verification_health(self):
   if not self.live:return
-  details={'applications_reviewed':len(self.report['applications']),'claims_reviewed':len(self.report['claims']),'errors':len(self.report['errors']),'policy':POLICY,'schedule':'Hourly; inquiries and contact health remain daily','max_reviews_per_day':self.cfg['max_ai_reviews_per_day']}
+  details={'applications_reviewed':len(self.report['applications']),'claims_reviewed':len(self.report['claims']),'errors':len(self.report['errors']),'policy':POLICY,'schedule':'Hourly; inquiries and contact health remain daily','max_reviews_per_day':self.cfg['max_ai_reviews_per_day'],'application_followup':self.report.get('application_followup',{})}
   self.query("INSERT INTO directory_operation_runs(name,ok,details) VALUES('installer-verification',%s,%s) ON CONFLICT(name) DO UPDATE SET checked_at=NOW(),ok=EXCLUDED.ok,details=EXCLUDED.details",(not self.report['errors'],Json(details)))
  def run(self,verification_only=False):
   # A PostgreSQL session lock protects against other hosts as well as overlapping timers.
@@ -436,6 +459,10 @@ class Agent:
      self.query("UPDATE directory_operation_runs SET ok=false WHERE name='installer-support-sync'")
    self.applications();claims.run(self)
    if self.live:
+    if 'support' in self.report and cfg_enabled(self.cfg):
+     try:self.report['application_followup']=followups.run(self)
+     except Exception as e:
+      self.db.rollback();self.report['errors'].append({'check':'application_followup','error':type(e).__name__})
     try:self.report['summary']=resolution.summary(self)
     except Exception as e:
      self.db.rollback();self.report['errors'].append({'check':'installer-decisions','error':type(e).__name__})

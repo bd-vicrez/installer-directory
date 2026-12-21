@@ -195,7 +195,7 @@ Apply `migrations/20261107_autonomous_verification.sql` after a verified databas
 
 Rollback: stop/disable `installer-verification.timer`, stop its service, restore the saved worker files and original daily service unit, then daemon-reload. Revert the web release if needed. Cancel unconsumed proof records and hold pending `ownership_verification` notifications before reverting templates. Leave additive schema, evidence and audit records intact. Do not bulk-delete grants or reverse sent notifications: review and revoke any incorrect grant individually using the existing admin workflow.
 
-Validate the hourly service's `state/verification-latest.json`, the `installer-verification` operation row and both admin review queues. Normal held cases are not outages; research errors and a missing two-hour check-in are actionable. Confirmation links require the real shop to act; provider acceptance is not proof of mailbox delivery or ownership. `--verification-only` does not execute inquiry routing, reminders, customer messaging or contact-health changes.
+Validate the hourly service's `state/verification-latest.json`, the `installer-verification` operation row and both admin review queues. Normal held cases are not outages; research errors and a missing two-hour check-in are actionable. Confirmation links require the real shop to act; provider acceptance is not proof of mailbox delivery or ownership. `--verification-only` leaves inquiry routing, quote reminders, customer messaging and contact-health changes to the daily worker. Application follow-up is separately gated below.
 
 Tests: run the Python policy/agent suites, `test_database` with `INSTALLER_QA_CONFIG` pointing only to a disposable loopback `installer_agent_qa` database, the website test/build suite, and `node --test tests/claim-verification.integration.cjs` with that isolated QA config. The integration test exercises the actual production-schema constraints, concurrent confirmation, replay, expiry, human takeover, changed identity, conflicting/revoked ownership and atomic rollback after audit failure.
 
@@ -215,3 +215,33 @@ visible with the current checklist. A temporary provider outage schedules a
 retry without replacing the open staff task or extending its deadline. A changed
 submission invalidates the earlier guidance. Staff notes never count as proof,
 enter a public response or grant access. The review audit preserves history.
+
+## Application follow-up and recovery
+
+Install the web release first. No new migration is required. The VPS switch
+`application_followup_enabled` defaults to false. Enable it in the private
+worker configuration only after testing the new templates and the worker's
+read access to B2B replies, review history and provider suppression lists.
+Run `test_followups` with the existing worker checks and use the disposable
+PostgreSQL suite for delivery, expiry and concurrency cases.
+
+Use the application number in support replies. Older UUID references still
+require an unambiguous match to the same sender. A confirmed information
+request starts a fresh response window on the first eligible check. No
+backdating. At most two reminders may be queued, at days 3 and 7, with at
+least 3 days after first reminder delivery before the last reminder.
+Expiry needs 14 days of silence and at least 7 days after confirmed delivery
+of the last reminder. Replies, manual takeover and delivery holds stop
+automatic follow-up. Review the hourly run's application_followup counts,
+case history and delivery exceptions. Existing staff escalation dates stay
+in effect while waiting on a shop.
+
+An expired applicant can use the private link to supply new information and
+reopen the original record. Independently verify social profiles and callback
+requests before any decision. A callback request grants no access.
+
+To pause new reminders and expiry, disable the switch. Check outstanding
+application_reminder and application_final events and hold unsent ones
+before reverting the web templates. Restore the saved worker and configuration
+together with both timers idle. Retain the review audit, delivery history,
+owner grants, suppressions and routing settings.
