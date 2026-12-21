@@ -177,6 +177,7 @@ export default function ReviewQueue({
       setBusy("");
     }
   }
+  const publicationCount = kind === "claims" ? rows.filter(r => r.status === "verified").length : 0;
   const visibleRows = rows.filter(r => inLane(r,filter) &&
     [r.business_name,r.city,r.state,r.application_id||"CLM-"+r.id.slice(0,8)].join(" ").toLowerCase().includes(search.trim().toLowerCase()));
   return (
@@ -190,6 +191,11 @@ export default function ReviewQueue({
         are queued when a request is submitted or its public review status
         changes. The audit identifies the administrator or automated reviewer.
       </p>
+      {publicationCount > 0 && (
+        <p className="text-sm text-slate-200">
+          Staff review includes {publicationCount} verified {publicationCount === 1 ? "shop" : "shops"} awaiting a separate decision on listing changes.
+        </p>
+      )}
       <nav aria-label="Filter reviews" className="flex flex-wrap gap-2">
         {Object.entries(lanes).filter(([k])=>k!=="all" && (kind==="applications"||k!=="expired")).map(([k,title])=>
           <button key={k} type="button" aria-pressed={filter===k} onClick={()=>setFilter(k)}
@@ -269,11 +275,14 @@ export default function ReviewQueue({
           <article
             id={"request-" + row.id}
             key={row.id}
-            className="bg-white text-gray-900 border rounded-xl p-5 space-y-4"
+            className="bg-white text-gray-900 border rounded-xl p-5 space-y-4 [overflow-wrap:anywhere]"
           >
             <div>
               <span className="inline-block rounded bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-800">{lanes[reviewLane(row)]}</span>
               <h2 className="text-xl font-semibold mt-2">{row.business_name}</h2>
+              {kind === "claims" && row.status === "verified" && (
+                <p className="text-sm font-semibold">Ownership verified. Review the requested listing changes before publication.</p>
+              )}
               {row.delivery_hold && <p className="text-red-800 font-medium">Email delivery hold. Verify an alternate business contact independently. Keep suppressions in place.</p>}
               {row.automation?.callback && <p className="text-blue-900 font-semibold">Callback requested. Use the published business phone from an independent source. Record the source, date and authority verified. Never rely on a number in the request.</p>}
               {kind==="applications" && socialOnly(row.website) && inLane(row,"open") && <div className="mt-3 rounded-lg bg-blue-50 p-3 space-y-2">
