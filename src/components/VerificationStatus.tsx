@@ -125,7 +125,7 @@ export default function VerificationStatus({
             {data.metrics.queue.map((q: any) => (
               <li key={q.kind}>
                 {q.kind === "claim" ? "Ownership" : "Applications"}: {q.open}{" "}
-                open
+                awaiting verification
                 {" · "}
                 {q.awaiting_information} awaiting more information
                 {" · "}
@@ -134,8 +134,8 @@ export default function VerificationStatus({
             ))}
           </ul>
           <p className="text-sm">
-            These counts can overlap. A held request may also need more
-            information.
+            A request can have a staff task while waiting for a shop to respond.
+            The ownership queue also includes verified shops awaiting a decision on listing changes.
           </p>
           <p className="text-sm">
             Ownership confirmations in the last 30 days:{" "}
