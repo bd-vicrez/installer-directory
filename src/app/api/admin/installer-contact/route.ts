@@ -12,6 +12,33 @@ const fields =
 export async function GET(request: NextRequest) {
   const authError = await requireAdmin(request);
   if (authError) return authError;
+  if (request.nextUrl.searchParams.get("recovery")==="1") {
+    try {
+      const result = await getPool().query(`
+        SELECT i.slug,i.business_name,entry->>'state' health,entry->>'reason' cause,
+          CASE WHEN (p->'binding'->'snapshot')=directory_shop_identity(i)
+            AND p->'binding'->'google_place_id' IS NOT DISTINCT FROM COALESCE(to_jsonb(i.google_place_id),'null'::jsonb)
+            AND p->'binding'->>'recipient_hash'=encode(sha256(convert_to(lower(trim(COALESCE(i.routing_email,''))),'UTF8')),'hex')
+            AND (p->>'checked_at')::timestamptz BETWEEN now()-interval '7 days' AND now()+interval '5 minutes'
+            AND op.checked_at>now()-interval '36 hours'
+            THEN json_build_object('checked',p->>'checked_at','ready',p->'ready','site',p->>'site',
+             'mail',p->>'mail_check','phone',p->>'phone',
+             'candidate',CASE WHEN op.ok AND p->>'ready'='true' AND p->>'mail_check'='clear'
+              AND NOT EXISTS(SELECT 1 FROM directory_notifications n WHERE lower(n.recipient)=lower(p->>'candidate')
+                AND n.state IN ('held','failed','uncertain','not_delivered')) THEN p->>'candidate' END)
+            END proof
+        FROM directory_operation_runs h CROSS JOIN LATERAL jsonb_array_elements(h.details->'issues') entry
+        JOIN installers i ON i.id=entry->>'installer_id'
+        LEFT JOIN directory_operation_runs op ON op.name='installer-contact-recovery'
+        LEFT JOIN LATERAL jsonb_array_elements(op.details->'shops') p ON p->>'id'=i.id
+        WHERE h.name='contact-health' AND entry->>'paused_by_checker'='true'
+          AND i.status='active' AND NOT i.quote_routing_enabled AND NOT i.owner_inquiry_paused
+        ORDER BY i.business_name,i.id LIMIT 200`);
+      return NextResponse.json({shops:result.rows},{headers});
+    } catch {
+      return NextResponse.json({error:"Contact research unavailable."},{status:503,headers});
+    }
+  }
   const query = request.nextUrl.searchParams.get("shop")?.trim();
   if (!query || query.length > 180)
     return NextResponse.json(

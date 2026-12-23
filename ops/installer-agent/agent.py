@@ -10,6 +10,8 @@ from rules import ACTOR, POLICY, fingerprint, phone, host, decide, group_inquiri
 from evidence import gather, EvidenceUnavailable
 import contact_health
 import followups
+import handoff
+import business_sources
 import resolution
 from rules import mobile
 import claims
@@ -267,7 +269,7 @@ class Agent:
    for r in group['rows']:
     sid=r['submission_id'];key='inquiry:'+str(sid);f=followups.get(sid);c=self.case(key)
     if r.get('customer_action',{}).get('state') in ['closed','withdrawn'] or (f and f['state'] in ['booked','declined']):continue
-    if self.human_owned(key) or (f and f['actor']!=ACTOR) or (c and c['paused']):continue
+    if self.human_owned(key) or (f and f['actor']!=ACTOR) or (c and (c['paused'] or c.get('evidence',{}).get('monitor_handoff'))):continue
     active.append(r)
    if not active:continue
    held=[r for r in active if r.get('intake_review',{}).get('state') not in ('verified','released')]
@@ -281,7 +283,8 @@ class Agent:
         self.save_case(q,'inquiry',r['submission_id'],'staff_attention',step,now()+timedelta(hours=24),ev={'intake_review':r.get('intake_review',{})})
         self.assign(q,'inquiry',r['submission_id'],step,now()+timedelta(hours=24))
     continue
-   first=active[0];sid=group['rows'][0]['submission_id'];ids=[r['submission_id'] for r in active];key='inquiry:'+str(sid);prior=self.case(key)
+   # A skipped human or delivery-monitor task must never become the group's ticket key.
+   first=active[0];sid=first['submission_id'];ids=[r['submission_id'] for r in active];key='inquiry:'+str(sid);prior=self.case(key)
    ticket=prior.get('zendesk_ticket_id') if prior else None
    human=bool(ticket and self.ticket_human_reply(ticket))
    responses=[d for r in active for d in r['deliveries'] if d.get('response_state')]
@@ -440,7 +443,7 @@ class Agent:
    day=now().date().isoformat();self.query("INSERT INTO directory_notifications(event_key,kind,record_id,recipient,reference,outcome,public_message) VALUES(%s,'staff',%s,%s,%s,'staff_alert',%s) ON CONFLICT(event_key) DO NOTHING",('installer-agent:'+day,day,self.cfg['owner_email'],'AGENT-'+day,'The installer agent needs attention. Review the installer operations page and VPS agent report. '+json.dumps(details)))
  def verification_health(self):
   if not self.live:return
-  details={'applications_reviewed':len(self.report['applications']),'claims_reviewed':len(self.report['claims']),'errors':len(self.report['errors']),'policy':POLICY,'schedule':'Hourly; inquiries and contact health remain daily','max_reviews_per_day':self.cfg['max_ai_reviews_per_day'],'application_followup':self.report.get('application_followup',{})}
+  details={'applications_reviewed':len(self.report['applications']),'claims_reviewed':len(self.report['claims']),'errors':len(self.report['errors']),'policy':POLICY,'schedule':'Hourly review and delivery handoffs. Daily contact and inquiry checks','business_sources':self.report.get('business_sources',{}),'max_reviews_per_day':self.cfg['max_ai_reviews_per_day'],'application_followup':self.report.get('application_followup',{}),'monitor_checks':len(self.report.get('handoffs',{}))}
   self.query("INSERT INTO directory_operation_runs(name,ok,details) VALUES('installer-verification',%s,%s) ON CONFLICT(name) DO UPDATE SET checked_at=NOW(),ok=EXCLUDED.ok,details=EXCLUDED.details",(not self.report['errors'],Json(details)))
  def run(self,verification_only=False):
   # A PostgreSQL session lock protects against other hosts as well as overlapping timers.
@@ -459,6 +462,14 @@ class Agent:
      self.query("UPDATE directory_operation_runs SET ok=false WHERE name='installer-support-sync'")
    self.applications();claims.run(self)
    if self.live:
+    if self.cfg.get('monitor_handoff_enabled') is True:
+     try:self.report['handoffs']=handoff.reconcile(self,allow_reminders='support' in self.report)
+     except Exception as e:
+      self.db.rollback();self.report['errors'].append({'check':'quote_handoff','error':type(e).__name__})
+    if self.cfg.get('business_sources_enabled') is True:
+     try:self.report['business_sources']=business_sources.run(self,contacts=not verification_only and 'contact_health' in self.report)
+     except Exception as e:
+      self.db.rollback();self.report['errors'].append({'check':'business_sources','error':type(e).__name__})
     if 'support' in self.report and cfg_enabled(self.cfg):
      try:self.report['application_followup']=followups.run(self)
      except Exception as e:
