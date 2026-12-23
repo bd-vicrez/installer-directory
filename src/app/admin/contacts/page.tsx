@@ -1,4 +1,5 @@
 "use client";
+import PausedContacts from "@/components/PausedContacts";
 import { useEffect, useState } from "react";
 type Contact = {
   id: string;
@@ -94,6 +95,7 @@ export default function ContactsPage() {
         Existing-routing status records the previous delivery channel; it does
         not claim newly obtained shop consent.
       </p>
+      <PausedContacts />
       <form onSubmit={lookup} className="flex items-end gap-3">
         <div className="flex-1">
           <label htmlFor="contact-lookup" className="block text-sm mb-1">

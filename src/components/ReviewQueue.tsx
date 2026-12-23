@@ -1,5 +1,6 @@
 "use client";
 import { lanes, inLane, reviewLane, socialOnly } from "@/lib/application-review-flow";
+import BusinessCallback from "./BusinessCallback";
 import ReviewHistory from "./ReviewHistory";
 import VerificationStatus from "./VerificationStatus";
 import { serviceLabels } from "@/lib/service-taxonomy";
@@ -307,6 +308,7 @@ export default function ReviewQueue({
                 {row.email} · {row.phone || row.relationship}
               </p>
             </div>
+            {kind==="claims" && <BusinessCallback key={row.business_check?.last_id || row.id} row={row} refresh={load}/>}
             {row.automation && <section className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm" aria-label="Automated review"><p className="font-semibold">Agent: {row.automation.state.replaceAll('_',' ')}</p><p>{row.automation.next_step}</p>
               {row.automation.ticket && /^\d+$/.test(String(row.automation.ticket)) && <a className="font-semibold underline" href={"https://vicrezcom.zendesk.com/agent/tickets/"+row.automation.ticket} target="_blank" rel="noopener noreferrer">B2B reply #{row.automation.ticket}</a>}
               {!!row.automation.related?.length && <p>Related applications · {row.automation.related.join(", ")}</p>}
@@ -631,7 +633,7 @@ export default function ReviewQueue({
                       Business domain email challenge, manually verified
                     </option>
                       {row.verification_channel === 'verified-business-email' && <option value="verified-business-email">Completed business email verification (active owner access)</option>}
-                    <option value="existing-business-phone">
+                    <option value="existing-business-phone" disabled={!row.business_check?.confirmed}>
                       Independently sourced business phone callback
                     </option>
                     <option value="business-document-review">

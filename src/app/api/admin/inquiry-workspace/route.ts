@@ -56,7 +56,7 @@ export async function GET(request: NextRequest) {
         [ids],
       ),
       pool.query(
-        "SELECT COALESCE(a.task_key,c.task_key) task_key,a.actor,s.display_name,c.owner_name,c.paused,c.zendesk_ticket_id FROM directory_action_assignments a FULL JOIN directory_automation_cases c ON c.task_key=a.task_key LEFT JOIN directory_staff_users s ON s.id=a.assigned_to WHERE COALESCE(a.task_key,c.task_key)=ANY($1::text[])",
+        "SELECT COALESCE(a.task_key,c.task_key) task_key,a.actor,s.display_name,c.owner_name,c.paused,c.zendesk_ticket_id,CASE WHEN c.evidence->>'monitor_handoff'='true' AND a.actor=c.owner_name AND a.assigned_to IS NULL THEN c.next_step END AS delivery_review FROM directory_action_assignments a FULL JOIN directory_automation_cases c ON c.task_key=a.task_key LEFT JOIN directory_staff_users s ON s.id=a.assigned_to WHERE COALESCE(a.task_key,c.task_key)=ANY($1::text[])",
         [ids.map((id: number) => "inquiry:" + id)],
       ),
       pool.query(

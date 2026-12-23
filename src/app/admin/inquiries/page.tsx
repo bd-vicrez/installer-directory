@@ -27,6 +27,7 @@ type Item = {
   ownership: {
     display_name: string | null;
     owner_name: string | null;
+    delivery_review?: string | null;
     actor: string;
     paused: boolean;
     zendesk_ticket_id: number | null;
@@ -279,6 +280,9 @@ export default function InquiriesPage() {
                     ? "Shop replies go directly to the customer; direct email activity may not be recorded here."
                     : "Held and quarantined requests are excluded from automatic delivery. Opening this record does not release it."}
                 </p>
+                {item.ownership?.delivery_review && (
+                  <p className="text-sm font-medium [overflow-wrap:anywhere]">{item.ownership.delivery_review}</p>
+                )}
                 <div className="inquiry-case-footer">
                   <span>
                     Owner:{" "}

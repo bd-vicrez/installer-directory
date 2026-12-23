@@ -68,6 +68,102 @@ async function recover(x, id = crypto.randomUUID(), kind = "renewal") {
   }
 }
 test.after(() => pool.end());
+
+test("handoff delivery rechecks staff, overlapping requests and receipt before the single shop reminder",async()=>{
+  const sid=86321, task="inquiry:"+sid, customer="customer@customer.test", recipient="shop@company.test";
+  const detail={submission_id:sid,recipient,customer_email:customer,reference:"VZ-"+sid,url:"https://installers.vicrez.com/shop-response#qa"};
+  let duplicate=false,job,receipt="delivered";
+  const notifications=load("lib/notifications.ts",{"@/lib/directory-rfq":{rfqFetch:async path=>{
+    const current={submission_id:sid,email:customer,created_at:new Date(Date.now()-50*3600000).toISOString(),customer_action:{state:"open"},
+      routing_state:"matched",intake_review:{state:"verified"},deliveries:[{job_id:job,provider_delivery:{state:receipt}}]};
+    return {ok:true,json:async()=>path.endsWith("reminder-check")?detail:{worker_recent:true,
+      requests:duplicate && !path.includes("?")?[current,{...current,submission_id:1}]:[current]}};
+  }}});
+  await pool.query("INSERT INTO directory_inquiry_followup(submission_id,state,note,actor,public_message) VALUES($1,'new','QA',$2,'')",[sid,actor]);
+  await pool.query("INSERT INTO directory_action_assignments(task_key,kind,record_id,due_at,workflow,note,actor) VALUES($1,'inquiry',$2,now(),'waiting','QA',$3)",[task,String(sid),actor]);
+  await pool.query(`INSERT INTO directory_automation_cases(task_key,kind,record_id,owner_name,escalation_owner,state,next_step,next_check_at,evidence,paused)
+    VALUES($1,'inquiry',$2,$3,'QA','monitoring','QA',now(),'{"monitor_handoff":true,"reason":"reminded","version":1,"public":""}',false)`,[task,String(sid),actor]);
+  const sent=[];
+  const send=async()=>{
+    job=crypto.randomUUID();
+    const key="inquiry-reminder:"+job;
+    await pool.query(`INSERT INTO directory_notifications(event_key,kind,record_id,recipient,reference,outcome,public_message)
+      VALUES($1,'inquiry-reminder',$2,$3,$4,'inquiry_reminder','provider-confirmed-handoff')`,[key,job,recipient,detail.reference]);
+    await notifications.processNotifications(pool,async(url,req)=>{sent.push(JSON.parse(req.body));return {status:202,headers:{get:()=>"mock"}};},key);
+    return (await pool.query("SELECT state FROM directory_notifications WHERE event_key=$1",[key])).rows[0].state;
+  };
+  const prev=[process.env.SENDGRID_API_KEY,process.env.DIRECTORY_NOTIFICATIONS_ENABLED];
+  process.env.SENDGRID_API_KEY="qa-mock";process.env.DIRECTORY_NOTIFICATIONS_ENABLED="1";
+  try{
+    duplicate=true;assert.equal(await send(),"expired");
+    duplicate=false;receipt="ambiguous";assert.equal(await send(),"expired");
+    receipt="delivered";assert.equal(await send(),"accepted");
+    await pool.query("UPDATE directory_action_assignments SET actor='Human' WHERE task_key=$1",[task]);
+    assert.equal(await send(),"expired");
+    assert.equal(sent.length,1);
+    assert.equal(sent[0].reply_to.email,customer);
+    assert.equal(sent[0].personalizations[0].to[0].email,recipient);
+  }finally{
+    ["SENDGRID_API_KEY","DIRECTORY_NOTIFICATIONS_ENABLED"].forEach((name,index)=>{
+      if(prev[index]===undefined) delete process.env[name]; else process.env[name]=prev[index];
+    });
+  }
+});
+
+test("a callback needs independent, current evidence, a confirmed call and a separate access decision", async()=>{
+  const x=await seed();
+  const cb=load("lib/business-callback.ts");
+  const read=async()=> (await pool.query(`SELECT ${cb.callbackSummary} proof,${cb.grantByPhone} eligible
+    FROM directory_claims c JOIN installers i ON i.id=c.installer_id ${cb.callbackJoins} WHERE c.id=$1`,[x.c])).rows[0];
+  const note="Manager confirmed the caller controls this shop.";
+  const log=(attempt)=>cb.checkCallback(pool,x.c,"qa-reviewer",note,attempt);
+  await assert.rejects(log(),/confirmed business/);
+  await pool.query("UPDATE directory_claims SET verification_channel='existing-business-phone' WHERE id=$1",[x.c]);
+  await pool.query(`INSERT INTO directory_review_audit(kind,record_id,actor,action,note,after_data)
+    SELECT 'claim',c.id,$2,'business_sources','QA public sources',jsonb_build_object(
+      'phone','9805551234','ready',true,'directory_phone',true,'site_match',true,'place_match',true,'website_phone',true,
+      'place_id','fixture','source_hash',repeat('a',64),'checked_at',now(),
+      'binding',jsonb_build_object('snapshot',directory_shop_identity(i),'google_place_id',i.google_place_id,
+        'payload_hash',c.payload_hash,'email',c.email,'relationship',c.relationship,'applicant_update',null))
+    FROM directory_claims c JOIN installers i ON i.id=c.installer_id WHERE c.id=$1`,[x.c,actor]);
+  const {proof,eligible}=await read();
+  assert.equal(proof.ready,true);
+  assert.equal(eligible,false);
+  const attempt={version:proof.version, outcome:"confirmed",authority:true};
+  await assert.rejects(log({...attempt,authority:false}),/authority/);
+  await log({...attempt,outcome:"no_answer"});
+  await assert.rejects(log(),/confirmed business/);
+  await assert.rejects(log(attempt),/changed/);
+  await log({...attempt,last_id:(await read()).proof.last_id});
+  await log();
+  assert.equal((await read()).eligible,true);
+  assert.equal((await pool.query("SELECT 1 FROM directory_owner_grants WHERE installer_id=$1",[x.s])).rowCount,0);
+  await pool.query("UPDATE installers SET phone='9805559876' WHERE id=$1",[x.s]);
+  assert.equal((await read()).proof,null);
+  assert.equal((await read()).eligible,false);
+  await assert.rejects(log(),/confirmed business/);
+});
+
+test("contact recovery excludes enabled routes and hides stale candidates",async()=>{
+  const x=await seed();
+  const {NextRequest}=require("next/server");
+  const route=load("app/api/admin/installer-contact/route.ts",{
+    "@/lib/admin-auth":{requireAdmin:()=>null},"@/lib/db":{getPool:()=>pool},"@/lib/contact-refresh":{refreshContactPages(){}}
+  });
+  await pool.query("UPDATE installers SET routing_email='old@shop.test',quote_routing_enabled=false WHERE id=$1",[x.s]);
+  await pool.query(`INSERT INTO directory_operation_runs(name,ok,details) VALUES('contact-health',false,$1)
+    ON CONFLICT(name) DO UPDATE SET details=EXCLUDED.details`,[JSON.stringify({issues:[{installer_id:x.s,paused_by_checker:true,state:"failed",reason:"nxdomain"}]})]);
+  await pool.query(`INSERT INTO directory_operation_runs(name,ok,details) SELECT 'installer-contact-recovery',true,jsonb_build_object('shops',jsonb_build_array(
+    jsonb_build_object('id',i.id,'checked_at',now(),'ready',true,'candidate','new@shop.test','mail_check','clear','binding',
+    jsonb_build_object('snapshot',directory_shop_identity(i),'google_place_id',i.google_place_id,'recipient_hash',encode(sha256(convert_to(i.routing_email,'UTF8')),'hex')))))
+    FROM installers i WHERE i.id=$1 ON CONFLICT(name) DO UPDATE SET details=EXCLUDED.details,ok=true`,[x.s]);
+  const get=async()=> (await (await route.GET(new NextRequest("https://example.test/api/admin/installer-contact?recovery=1"))).json()).shops;
+  assert.equal((await get())[0].proof.candidate,"new@shop.test");
+  await pool.query("UPDATE installers SET phone='9805559876' WHERE id=$1",[x.s]);
+  assert.equal((await get())[0].proof,null);
+  await pool.query("UPDATE installers SET quote_routing_enabled=true WHERE id=$1",[x.s]);
+  assert.equal((await get()).length,0);
+});
 // These two singleton monitor fixtures must start fresh on each disposable-QA run.
 test.before(async () => {
   await pool.query(

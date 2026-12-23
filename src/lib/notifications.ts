@@ -256,7 +256,47 @@ export async function processNotifications(
           if ([400, 403, 404, 409, 410].includes(r.status))
             detail = { ineligible: true };
           else throw Error();
-        } else detail = await r.json();
+        } else {
+          detail = await r.json();
+          if (row.public_message === "provider-confirmed-handoff") {
+            // Do not transfer a monitoring decision into a permanent right to email.
+            const response = await rfqFetch("/internal/directory-rfq/requests?id=" + Number(detail.submission_id));
+            if (!response.ok) throw Error();
+            const inventory = await rfqFetch("/internal/directory-rfq/requests");
+            if (!inventory.ok) throw Error();
+            const recent = await inventory.json();
+            const items = (await response.json()).requests;
+            const current = items?.length === 1 ? items[0] : null;
+            const mailbox = String(detail.customer_email || "").trim().toLowerCase();
+            const overlap = !Array.isArray(recent.requests) || recent.requests.some((other: any) =>
+              other.submission_id !== detail.submission_id &&
+              String(other.email || "").trim().toLowerCase() === mailbox &&
+              Math.abs(Date.parse(other.created_at) - Date.parse(current?.created_at)) <= 30*86400000);
+            const job = current?.deliveries?.length === 1 ? current.deliveries[0] : null;
+            const age = Date.now() - Date.parse(current?.created_at);
+            if (overlap || recent.worker_recent !== true || !mailbox || current?.email?.trim().toLowerCase() !== mailbox
+              || current?.submission_id !== detail.submission_id || !(age >= 0 && age < 72 * 3600000)
+              || current?.customer_action?.state !== "open" || current.routing_state !== "matched"
+              || !["verified", "released"].includes(current.intake_review?.state) || !job
+              || job.job_id !== row.record_id || job.response_state || job.provider_delivery?.state !== "delivered"
+              || !(await pool.query(
+                `SELECT 1 FROM directory_inquiry_followup f
+                 JOIN directory_action_assignments x ON x.task_key='inquiry:'||f.submission_id
+                 JOIN directory_automation_cases v ON v.task_key=x.task_key
+                 JOIN directory_notifications n ON n.id=$2
+                 WHERE f.submission_id=$1 AND f.state='new' AND f.actor='Vicrez Installer Agent (AI)'
+                  AND x.assigned_to IS NULL AND x.actor=f.actor AND x.workflow='waiting'
+                  AND x.version::text=v.evidence->>'version' AND f.note=v.next_step AND x.note=v.next_step
+                  AND f.public_message=v.evidence->>'public'
+                  AND v.owner_name=f.actor AND NOT v.paused AND v.zendesk_ticket_id IS NULL
+                  AND v.evidence->>'monitor_handoff'='true' AND v.evidence->>'reason'='reminded'
+                  AND n.state='sending' AND n.created_at>NOW()-INTERVAL '2 hours'
+                  AND NOT EXISTS(SELECT 1 FROM directory_notifications h WHERE lower(h.recipient)=lower(n.recipient)
+                    AND h.state IN ('held','failed','uncertain','not_delivered'))`, [detail.submission_id,row.id])).rowCount) {
+              detail = { ineligible: true };
+            }
+          }
+        }
       } catch {
         await pool.query(
           "UPDATE directory_notifications SET state=$2,lease_until=NULL,next_attempt_at=NOW()+INTERVAL '5 minutes',last_error='Reminder eligibility temporarily unavailable',updated_at=NOW() WHERE id=$1 AND state='sending'",

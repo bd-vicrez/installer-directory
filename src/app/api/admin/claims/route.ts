@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { callbackJoins, callbackSummary, checkCallback } from "@/lib/business-callback";
 import { getPool } from "@/lib/db";
 import { requireAdmin, adminIdentity } from "@/lib/admin-auth";
 import { sameOrigin } from "@/lib/directory-rfq";
@@ -24,10 +25,10 @@ export async function GET(request: NextRequest) {
   try {
     const rows = (
       await getPool().query(
-        `SELECT c.*,
+        `SELECT c.*, ${callbackSummary} AS business_check,
           EXISTS(SELECT 1 FROM directory_notifications n WHERE lower(n.recipient)=lower(c.email) AND n.state IN ('not_delivered','failed','uncertain','held')) AS delivery_hold,
           EXISTS(SELECT 1 FROM directory_action_assignments x WHERE x.task_key='claim:'||c.id AND (x.assigned_to IS NOT NULL OR x.actor<>'Vicrez Installer Agent (AI)')) AS staff_owned,
-          (SELECT json_build_object('state',v.state,'callback',v.evidence->'callback_requested','next_step',v.next_step,'next_check_at',v.next_check_at,'updated_at',v.updated_at,'paused',v.paused,'ticket',v.zendesk_ticket_id,'reason',v.evidence->'decision'->>'reason','missing',v.evidence->'decision'->'missing','recheck',v.evidence->'automatic_recheck') FROM directory_automation_cases v WHERE v.task_key='claim:'||c.id) AS automation,(SELECT COALESCE(jsonb_agg(jsonb_build_object('id',p.id,'caption',p.caption)),'[]'::jsonb) FROM directory_shop_photos p WHERE p.installer_id=c.installer_id AND (c.details->'photo_ids') ? p.id::text) AS proposed_photos,i.business_name,i.slug,EXTRACT(EPOCH FROM NOW()-c.submitted_at)/86400 AS age_days FROM directory_claims c JOIN installers i ON i.id=c.installer_id WHERE ($1::text IS NULL OR c.id::text=$1) ORDER BY (c.status IN ('pending','needs_information','verified')) DESC,c.submitted_at LIMIT 200`,
+          (SELECT json_build_object('state',v.state,'callback',v.evidence->'callback_requested','next_step',v.next_step,'next_check_at',v.next_check_at,'updated_at',v.updated_at,'paused',v.paused,'ticket',v.zendesk_ticket_id,'reason',v.evidence->'decision'->>'reason','missing',v.evidence->'decision'->'missing','recheck',v.evidence->'automatic_recheck') FROM directory_automation_cases v WHERE v.task_key='claim:'||c.id) AS automation,(SELECT COALESCE(jsonb_agg(jsonb_build_object('id',p.id,'caption',p.caption)),'[]'::jsonb) FROM directory_shop_photos p WHERE p.installer_id=c.installer_id AND (c.details->'photo_ids') ? p.id::text) AS proposed_photos,i.business_name,i.slug,EXTRACT(EPOCH FROM NOW()-c.submitted_at)/86400 AS age_days FROM directory_claims c JOIN installers i ON i.id=c.installer_id ${callbackJoins} WHERE ($1::text IS NULL OR c.id::text=$1) ORDER BY (c.status IN ('pending','needs_information','verified')) DESC,c.submitted_at LIMIT 200`,
         [id],
       )
     ).rows;
@@ -80,6 +81,7 @@ export async function PATCH(request: NextRequest) {
       );
     client = await getPool().connect();
     await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock(19313,hashtext($1))",["claim:"+id]);
     const claim = (
       await client.query(
         "SELECT * FROM directory_claims WHERE id=$1 FOR UPDATE",
@@ -87,6 +89,13 @@ export async function PATCH(request: NextRequest) {
       )
     ).rows[0];
     if (!claim) throw new InputError("Claim not found.", 404);
+    if (b.action === "callback") {
+      await checkCallback(client,id,adminIdentity(request)?.username || "",note,b);
+      await client.query("COMMIT");
+      return NextResponse.json({ success:true });
+    }
+    if (channel === "existing-business-phone" && ["verified","resolved"].includes(status))
+      await checkCallback(client,id,reviewer,note);
     const ownerProposal = claim.consent_version === "owner-profile-v1";
     // Regranting access reuses the grant ID. Compare timestamps in Postgres
     // so a proposal from before revocation cannot use the replacement grant.

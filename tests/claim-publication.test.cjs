@@ -35,6 +35,7 @@ async function review({ owner = false, grant, details, body = {} }) {
   const client = {
     async query(sql, args) {
       if (sql.startsWith("SELECT * FROM directory_claims")) return { rows: [claim] };
+      if (sql.includes("calllog.id::text last_id")) return { rows: [{ confirmed: !owner }] };
       if (sql.includes("FROM directory_owner_grants")) {
         assert.match(sql, /AND active/);
         assert.match(sql, /FOR SHARE/);
