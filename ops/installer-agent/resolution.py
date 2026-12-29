@@ -45,15 +45,20 @@ def evaluate(a,ev,dupes,peers):
 def matched_reply(rec,t,user,comments):
  # A matching inbound reply can wake verification, never change applicant
  # fields, confirm ownership, grant access or enable inquiries.
+ channel=(t.get('via') or {}).get('channel')
  if (t.get('requester_id')!=user.get('id') or user.get('role')!='end-user' or
      user.get('suspended') or (user.get('email') or '').strip().lower()!=rec['email'].strip().lower() or
      (t.get('recipient') or '').lower() not in {SUPPORT,'b2bsupport@vicrez.com'} or
-     t.get('via',{}).get('channel')!='email'):return
+     not (channel=='email' or (channel=='web' and rec['kind']=='claim'))):return
  candidates=[x for x in comments if x.get('public') is True and x.get('author_id')==user['id'] and x.get('via',{}).get('channel')=='email' and utc(x['created_at'])>=utc(rec['submitted_at'])-timedelta(minutes=5)]
  if not candidates:return
  last=max(candidates,key=lambda x:(x['created_at'],x['id']))
- refs={r.upper() for r in REF.findall(' '.join([t.get('subject') or '',t.get('description') or '',last.get('plain_body') or '']))}
- if not reference_match(rec,refs):return
+ ticket_refs={r.upper() for r in REF.findall((t.get('subject') or '')+' '+(t.get('description') or ''))}
+ reply_refs={r.upper() for r in REF.findall(last.get('plain_body') or '')}
+ if not reference_match(rec,ticket_refs|reply_refs):return
+ # Follow-ups can start on the web. Require the same claim reference in
+ # both the ticket and the requester's latest public email in that case.
+ if channel=='web' and not (ticket_refs and reply_refs):return
  info={'ticket':int(t['id']),'comment':int(last['id']),'at':last['created_at']}
  # Recheck only a public same-site service page. Never fetch a ticket link,
  # attachment, redirector, query, status token, account or private path.
@@ -87,6 +92,8 @@ def record_reply(agent,r,v):
     q.execute("""UPDATE directory_notifications SET state='expired',updated_at=NOW(),last_error='Matched business reply'
      WHERE kind='application' AND record_id=%s AND outcome IN ('application_reminder','application_final') AND state IN ('pending','retry')""",(r['id'],))
    step='Review B2B ticket #'+str(v['ticket'])+'. '+('Verify public evidence before deciding.' if wake else 'Independent verification is still required. Existing access holds remain in force.')
+   if r['kind']=='claim' and c['state']=='awaiting_business_confirmation':
+    step='Review B2B ticket #'+str(v['ticket'])+'. Await private business contact confirmation. This reply does not approve access.'
    q.execute("""UPDATE directory_automation_cases SET zendesk_ticket_id=%s,evidence=(evidence-'followup')||%s,
      next_step=%s,next_check_at=CASE WHEN %s THEN NOW()-INTERVAL '1 minute' ELSE next_check_at END,updated_at=NOW() WHERE task_key=%s""",
      (v['ticket'],Json({'reply':v}),step,wake,key))

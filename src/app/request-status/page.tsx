@@ -35,9 +35,11 @@ export default function StatusPage() {
         {result ? (
           <div role="status" className="space-y-3">
             <p className="font-semibold">{result.reference}</p>
-            <p className="text-xl capitalize">
-              {result.status.replaceAll("_", " ")}
-            </p>
+            {!result.recovery?.awaiting_confirmation && (
+              <p className="text-xl capitalize">
+                {result.status.replaceAll("_", " ")}
+              </p>
+            )}
             <p>
               {result.public_message ||
                 "Your request is with the Vicrez installer review team. No completion date has been confirmed."}

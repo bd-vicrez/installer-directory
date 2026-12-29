@@ -1,4 +1,5 @@
 import copy,unittest,socket
+from unittest.mock import patch
 from rules import *
 
 def fixture():
@@ -11,6 +12,35 @@ def fixture():
  return app,ev
 
 class RulesTest(unittest.TestCase):
+ def test_ownership_recheck_preserves_contact_and_privacy_sources(self):
+  site='https://wrapstudio.test/'
+  links=['/locations','/faqs','/faq-a','/contact-wrap-studio/','/contact-us','/privacy-policy/#contact']
+  def fake(url,root):return {'url':url,'links':links,'text':'Shop'}
+  for supplied in (site,None,site+'team',site+'privacy-policy/'):
+   with self.subTest(support=supplied),patch('rules.fetch_page',side_effect=fake) as fetch:
+    urls=[p['url'] for p in collect_pages(site,supplied,[],ownership=True)]
+    self.assertIn(site+'contact-wrap-studio/',urls)
+    self.assertIn(site+'privacy-policy/',urls)
+    if supplied and supplied!=site:self.assertEqual(urls[1],supplied)
+    self.assertEqual(len(set(urls)),len(urls))
+    self.assertLessEqual(fetch.call_count,4)
+ def test_ownership_recheck_applies_existing_site_guards_and_attempt_limit(self):
+  site='https://wrapstudio.test/'
+  links=['https://other.test/privacy-policy','http://wrapstudio.test/contact','/admin/contact',
+         '/account/privacy','/login/contact','/privacy_policy','/contact-us']+['/faq-'+str(i) for i in range(8)]
+  def fake(url,root):
+   if url!=site:raise OSError('website unavailable')
+   return {'url':url,'links':links,'text':'Shop'}
+  with patch('rules.fetch_page',side_effect=fake) as fetch:
+   self.assertEqual(len(collect_pages(site,'https://other.test/team',ownership=True)),1)
+   self.assertEqual([c.args[0] for c in fetch.call_args_list],
+    [site,site+'privacy_policy',site+'contact-us',site+'faq-0',site+'faq-1',site+'faq-2'])
+ def test_service_reviews_keep_category_before_contact_and_skip_privacy(self):
+  site='https://wrapstudio.test/'
+  def fake(url,root):return {'url':url,'links':['/privacy-policy','/contact','/faq','/tires']}
+  with patch('rules.fetch_page',side_effect=fake):
+   self.assertEqual([p['url'] for p in collect_pages(site,None,['wheels-tires'])],
+    [site,site+'tires',site+'contact',site+'faq'])
  def test_paint_and_performance_require_actual_advertised_services(self):
   for service,word in [('paint-bodywork','Collision repair'),('performance','ECU tuning')]:
    a,e=fixture();a['install_capabilities']=[service];e['ai']['supported_services']=[service]

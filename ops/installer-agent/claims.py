@@ -9,6 +9,12 @@ from evidence import gather
 def stamp():return datetime.now(timezone.utc)
 def fingerprint(c):
  return hashlib.sha256(json.dumps({'payload':c['payload_hash'],'shop':c['shop_snapshot'],'update':(c.get('details') or {}).get('applicant_update')},sort_keys=True,default=str).encode()).hexdigest()
+def research_input(c):
+ # Preserve the public evidence link on both paths. Never pass applicant
+ # notes or the private mailbox to public research.
+ app={**c['shop_snapshot'],'id':'claim-'+c['id'],'email':'','install_capabilities':[],'details':{'applicant_update':{'evidence_url':((c.get('details') or {}).get('applicant_update') or {}).get('evidence_url')}},'consent_at':c['consent_at'],'consent_version':c['consent_version']}
+ return app
+
 def contact_basis(c,ev):
  email=c['email'].strip().lower();domain=email.rsplit('@',1)[-1];site=host(c['shop_snapshot'].get('website',''))
  # No guessed contact, arbitrary domain suffix matching, or agency delegation.
@@ -85,10 +91,10 @@ def commit(agent,c,ev,d):
     q.execute('INSERT INTO directory_claim_verifications(id,claim_id,recipient,claim_payload_hash,shop_snapshot,evidence,expires_at) VALUES(%s,%s,%s,%s,%s,%s,%s)',(vid,c['id'],c['email'].lower(),c['payload_hash'],Json(c['shop_snapshot']),Json({'decision':d,'research':ev}),due))
     q.execute("INSERT INTO directory_notifications(event_key,kind,record_id,recipient,reference,outcome,public_message) VALUES(%s,'claim',%s,%s,%s,'ownership_verification',%s) ON CONFLICT(event_key) DO NOTHING",('claim-proof:'+vid,vid,c['email'].lower(),'CLM-'+c['id'][:8].upper(),'Shop: '+c['shop_snapshot']['business_name']))
     message='We corroborated your business contact. Open the private verification email and confirm your authority within 48 hours. Owner access is not granted until you complete that step.'
-    step='Await single-use business contact confirmation. No owner access or requested public edits have been approved.'
+    step='Await one-time business email confirmation. Access is pending. Check outstanding listing corrections separately.'
    else:
     due=stamp()+timedelta(days=7)
-    message='We could not independently verify your authority to manage this listing. Reply with your claim reference to b2bsupport@vicrezcom.zendesk.com so we can verify through an established business contact. Owner access and public edits remain unapproved.'
+    message='We could not independently verify your authority to manage this listing. Reply with your claim reference to b2bsupport@vicrezcom.zendesk.com so we can verify through an established business contact. Owner access is pending. Public listing corrections are handled separately.'
     step='Staff verification required: '+d['reason']+'. Do not grant access based on public identity alone.'
     q.execute('UPDATE directory_claim_verifications SET cancelled_at=NOW() WHERE claim_id=%s AND consumed_at IS NULL AND cancelled_at IS NULL',(c['id'],))
    note=('Automated ownership review: '+d['reason']+'. Missing: '+', '.join(d.get('missing',[])))[:1500]
@@ -108,32 +114,45 @@ def commit(agent,c,ev,d):
    q.execute("INSERT INTO directory_review_audit(kind,record_id,actor,action,note,after_data) VALUES('claim',%s,%s,'automated_verification_review',%s,%s)",(c['id'],ACTOR,note,Json(d)))
    return d['state']
 
-# Only one public-evidence refresh for a recent, agent-owned hold. This path
-# has no proof, mail, approval, unpause or assignment side effects.
+# A recent agent-owned hold gets one scheduled public check. An audited
+# correction after its latest review can bring that check forward or refresh
+# stale evidence. Ticket links also update a.updated_at, so use the review
+# history, not the case edit time. Never issue a proof or release a hold.
 RECHECK=SELECT+""" JOIN directory_automation_cases a ON a.task_key='claim:'||c.id
  JOIN directory_action_assignments x ON x.task_key=a.task_key
+ CROSS JOIN LATERAL (
+   SELECT max(h.created_at) AS corrected_at FROM directory_review_audit h
+   WHERE h.record_id=i.id AND h.created_at<=NOW()
+    AND ((h.kind='installer' AND h.action IN ('listing_corrected','address-correction','phone-correction'))
+      OR (h.kind='listing-correction' AND h.action='approved'))
+    AND h.created_at>GREATEST(c.submitted_at,c.reviewed_at,
+      (SELECT max(r.created_at) FROM directory_review_audit r WHERE r.kind='claim'
+       AND r.record_id=c.id AND r.action IN ('automated_verification_review','held_evidence_recheck')))
+ ) fix
  WHERE c.status='needs_information' AND c.consent_version='listing-claim-v1'
  AND c.consent_at IS NOT NULL AND c.owner_grant_id IS NULL AND c.submitted_at>NOW()-INTERVAL '30 days'
  AND lower(trim(c.relationship)) IN ('owner','shop owner','business owner','manager','general manager','co-owner','co owner','owner/operator')
  AND c.reviewer=%s AND a.owner_name=%s AND x.actor=%s AND x.assigned_to IS NULL
- AND a.paused AND a.state='staff_attention' AND a.next_check_at<=NOW()
+ AND a.paused AND a.state='staff_attention' AND x.workflow IN ('open','waiting')
+ AND (fix.corrected_at IS NOT NULL OR (a.next_check_at<=NOW() AND NOT (a.evidence ? 'automatic_recheck')))
  AND a.evidence->'decision'->>'reason' IN ('business_evidence_incomplete','business_contact_not_corroborated')
- AND NOT (a.evidence ? 'automatic_recheck') AND NOT (a.evidence ? 'callback_requested')
+ AND NOT (a.evidence ? 'callback_requested')
  AND i.status='active' AND trim(i.website)<>'' AND trim(i.phone)<>'' AND trim(i.street_address)<>''
  AND trim(i.city)<>'' AND trim(i.state)<>'' AND trim(i.zip_code)<>''
  AND NOT EXISTS(SELECT 1 FROM directory_claim_verifications p WHERE p.claim_id=c.id)
  AND NOT EXISTS(SELECT 1 FROM directory_owner_grants g WHERE g.installer_id=c.installer_id)
  AND NOT EXISTS(SELECT 1 FROM directory_claims o WHERE o.installer_id=c.installer_id AND o.id<>c.id AND o.status IN ('pending','needs_information','verified'))"""
-RECHECK_BUDGET=""" AND NOT EXISTS(SELECT 1 FROM directory_automation_attempts t WHERE t.application_id=a.task_key AND t.created_at>NOW()-INTERVAL '12 hours')
- AND (SELECT count(*) FROM directory_automation_attempts t WHERE t.application_id=a.task_key AND t.created_at>=a.next_check_at)<2"""
+RECHECK_BUDGET=""" AND NOT EXISTS(SELECT 1 FROM directory_automation_attempts t WHERE t.application_id=a.task_key AND t.created_at>NOW()-INTERVAL '12 hours'
+   AND (fix.corrected_at IS NULL OR t.created_at>=fix.corrected_at))
+ AND (SELECT count(*) FROM directory_automation_attempts t WHERE t.application_id=a.task_key AND t.created_at>=COALESCE(fix.corrected_at,a.next_check_at))<2"""
 def recheck_holds(agent,remaining):
  if remaining<=0:return
  params=(ACTOR,ACTOR,ACTOR)
- for c in agent.query(RECHECK+RECHECK_BUDGET+" ORDER BY a.next_check_at LIMIT %s",params+(min(2,remaining),)):
+ for c in agent.query(RECHECK+RECHECK_BUDGET+" ORDER BY fix.corrected_at NULLS LAST,a.next_check_at LIMIT %s",params+(min(2,remaining),)):
   key='claim:'+c['id']
   if agent.live:agent.query('INSERT INTO directory_automation_attempts(application_id) VALUES(%s)',(key,))
   try:
-   ev=gather({**c['shop_snapshot'],'id':'claim-'+c['id'],'email':'','install_capabilities':[],'details':{},'consent_at':c['consent_at'],'consent_version':c['consent_version']},agent.cfg)
+   ev=gather(research_input(c),agent.cfg)
    decision=decide(c,ev)
   except Exception as e:
    agent.report['errors'].append({'claim':'CLM-'+c['id'][:8].upper(),'error':type(e).__name__})
@@ -147,7 +166,7 @@ def recheck_holds(agent,remaining):
     with agent.db.cursor(cursor_factory=RealDictCursor) as q:
      q.execute('SELECT pg_advisory_xact_lock(19313,hashtext(%s))',(key,))
      q.execute(RECHECK+' AND c.id=%s FOR UPDATE OF c,i,a,x',params+(c['id'],));fresh=q.fetchone()
-     if not fresh or fresh['ownership_conflict'] or fingerprint(fresh)!=fingerprint(c) or fresh['email']!=c['email'] or fresh['relationship']!=c['relationship']:continue
+     if not fresh or fresh['ownership_conflict'] or fingerprint(fresh)!=fingerprint(c) or fresh['email']!=c['email'] or fresh['relationship']!=c['relationship'] or fresh['consent_at']!=c['consent_at']:continue
      summary={'checked_at':stamp().isoformat(),'reason':decision['reason'],'missing':decision.get('missing',[]),'matches':ready}
      q.execute("UPDATE directory_automation_cases SET evidence=evidence||%s,next_step=%s,updated_at=NOW() WHERE task_key=%s",(Json({'automatic_recheck':summary}),step,key))
      q.execute("INSERT INTO directory_review_audit(kind,record_id,actor,action,note,after_data) VALUES('claim',%s,%s,'held_evidence_recheck',%s,%s)",(c['id'],ACTOR,step,Json(summary)))
@@ -167,8 +186,7 @@ def run(agent):
   used+=1;attempted+=1
   if agent.live:agent.query('INSERT INTO directory_automation_attempts(application_id) VALUES(%s)',('claim:'+c['id'],))
   try:
-   # Only the public supporting URL reaches research; private applicant notes and email do not.
-   app={**c['shop_snapshot'],'id':'claim-'+c['id'],'email':'','install_capabilities':[],'details':{'applicant_update':{'evidence_url':((c.get('details') or {}).get('applicant_update') or {}).get('evidence_url')}},'consent_at':c['consent_at'],'consent_version':c['consent_version']}
+   app=research_input(c)
    # Conflicts, missing sites and explicitly external/test relationships never need model calls.
    ev={'pages':[]} if c['ownership_conflict'] or (prior and prior['state']=='awaiting_business_confirmation') or not all(app.get(k) for k in ('website','phone','street_address','city','state','zip_code')) or re.search(r'\b(?:former|researcher|test|marketing|marketer|agency)\b',c['relationship'],re.I) else gather(app,agent.cfg)
    d=decide(c,ev);result=commit(agent,c,ev,d) if agent.live else d['state']

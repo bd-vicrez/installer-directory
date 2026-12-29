@@ -130,7 +130,11 @@ export default function VerifyClaimPage() {
           <h2 className="text-xl font-semibold">Ownership verified</h2>
           <p className="mt-2">
             Your owner access is approved. Sign in using the same business
-            email. Requested public listing changes still require review.
+            email to manage your shop. Public edits are reviewed separately.
+          </p>
+          <p className="mt-2">
+            To update the confirmation date on your public listing, review your
+            shop information and select “Confirm current details” if it is accurate.
           </p>
           <a className="btn-primary inline-block mt-4" href="/owner">
             Sign in to manage your shop

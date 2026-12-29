@@ -28,6 +28,7 @@ export const RECOVERY_SELECT = `SELECT c.*,a.state AS automation_state,a.paused,
    AND n.state IN ('held','not_delivered','uncertain','failed')) AS failed_delivery,
  EXISTS(SELECT 1 FROM installers shop WHERE shop.id=c.installer_id AND shop.status='active') AS active_listing,
  v.id AS proof_id,v.expires_at AS proof_expires_at,v.consumed_at,v.cancelled_at,
+ CASE WHEN v.id IS NOT NULL THEN public.directory_claim_proof_eligible(v.id) ELSE false END AS proof_eligible,
  (SELECT MAX(created_at) FROM directory_claim_recovery_requests WHERE claim_id=c.id) AS last_recovery_at,
  (SELECT count(*)::int FROM directory_claim_recovery_requests WHERE claim_id=c.id AND created_at>NOW()-INTERVAL '7 days') AS recovery_count,
  (EXISTS(SELECT 1 FROM directory_owner_grants g WHERE g.installer_id=c.installer_id AND (NOT g.active OR lower(g.email)<>lower(c.email)))
@@ -69,8 +70,12 @@ export function claimRecoveryStatus(row: any, now = Date.now()) {
       (row.automation_state === "awaiting_business_confirmation" && expired));
   const waiting =
     row.automation_state === "awaiting_business_confirmation" &&
-    !expired &&
-    !row.cancelled_at;
+    ["pending", "needs_information"].includes(row.status) &&
+    !!row.proof_id && row.proof_eligible === true &&
+    new Date(row.proof_expires_at).getTime() > now &&
+    !row.consumed_at && !row.cancelled_at && !row.paused &&
+    !row.failed_delivery && !human && !authorityRisk &&
+    !row.ownership_conflict && !callbackRequested;
   const recheck = row.evidence?.automatic_recheck;
   const missing = (recheck?.missing || decision.missing || [])
     .filter((k: string) => MISSING[k])
@@ -91,7 +96,9 @@ export function claimRecoveryStatus(row: any, now = Date.now()) {
   else if (callbackAvailable && row.failed_delivery) next="Email delivery is on hold. Ask for an independent business callback below. A callback request does not grant access.";
   else if (waiting)
     next =
-      "Open the private email and confirm your authority before the deadline. A delivered email alone does not approve ownership.";
+      "Look for “Confirm shop ownership” in your business inbox or spam folder. If you requested access, open the private link and confirm your authority before the deadline. Do not forward the link. You do not need to submit another claim.";
+  else if (row.automation_state === "awaiting_business_confirmation" && !expired)
+    next = "This verification needs review. Contact B2B support with your claim reference before using an earlier link.";
   else if (allowed && !expired && recheck?.matches)
     next = "The latest public records match. Send an update below to request a fresh authority check. Only the private verification step can confirm your business email.";
   else if (allowed)
@@ -119,7 +126,8 @@ export function claimRecoveryStatus(row: any, now = Date.now()) {
               ? "Additional verification needed"
               : "Review status",
     next_step: next,
-    missing: row.automation_state === "recovery_requested" ? [] : missing,
+    missing: waiting || row.automation_state === "recovery_requested" ? [] : missing,
+    awaiting_confirmation: waiting,
     expires_at: waiting ? row.proof_expires_at : null,
     can_callback: callbackAvailable,
     callback_requested: callbackRequested,

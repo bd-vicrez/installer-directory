@@ -8,7 +8,7 @@ import {
   payloadHash,
 } from "@/lib/onboarding";
 import { applicantChanges, requestRevision } from "@/lib/onboarding-updates";
-import { requestClaimRecovery } from "@/lib/claim-recovery";
+import { claimRecoveryStatus, RECOVERY_SELECT, requestClaimRecovery } from "@/lib/claim-recovery";
 export async function POST(request: Request) {
   let client;
   try {
@@ -78,6 +78,13 @@ export async function POST(request: Request) {
         "This request changed. Refresh its status before sending your update.",
         409,
       );
+    if (token.kind === "claim") {
+      // An old tab can still submit after verification starts. Preserve the
+      // existing proof and its input fingerprint, including on stale clients.
+      const claim = (await client.query(RECOVERY_SELECT + " WHERE c.id=$1", [token.id])).rows[0];
+      const recovery = claimRecoveryStatus(claim);
+      if (recovery.awaiting_confirmation) throw new InputError(recovery.next_step, 409);
+    }
     const mobile = token.kind === "application" && (row.details?.mobile_service === true || data.mobile_service === true);
     if (mobile && ("street_address" in data.changes || "zip_code" in data.changes || !/^[A-Za-z .'-]{2,70}$/.test(data.changes.city ?? row.city)))
       throw new InputError("For mobile service, provide only your city and state.");

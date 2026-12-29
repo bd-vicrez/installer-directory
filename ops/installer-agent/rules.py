@@ -138,17 +138,27 @@ PAGE_HINTS={
  'window-tint':r'tint','paint-bodywork':r'body|collision|paint-repair',
  'wheels-tires':r'tires?|wheels?','performance':r'performance|tuning|suspension-upgrade',
  'body-kits':r'body-kits?|widebody'}
-def collect_pages(url,supporting_url=None,services=()):
+def collect_pages(url,supporting_url=None,services=(),*,ownership=False):
  if url.startswith('http://'):url='https://'+url[7:]
  root=host(url);pages=[fetch_page(url,root)]
  links=[];seen={pages[0]['url'].rstrip('/'),url.rstrip('/')}
+ claim_sources=set()
  def add(raw,priority):
   try:
    target=urljoin(pages[0]['url'],raw).split('#')[0]
    p=urlsplit(target)
    if p.scheme!='https' or p.username or p.password or p.port not in (None,443) or host(target)!=root or len(target)>650:return
    if re.search(r'logout|unsubscribe|checkout|reset.password|/admin|/account|/login|/delete',p.path,re.I):return
-   if target.rstrip('/') not in seen:links.append((priority,target))
+   if target.rstrip('/') in seen:return
+   if ownership:
+    # A claimant may replace a useful URL with the homepage. Reserve a slot
+    # for each official source before repeated location, FAQ or contact links.
+    path=p.path.rstrip('/').rsplit('/',1)[-1].lower().replace('_','-')
+    source=re.fullmatch(r'(contact|privacy)(?:-[a-z0-9-]+|us|policy)?(?:\.(?:html?|php|aspx))?',path)
+    if source and source[1] not in claim_sources:
+     claim_sources.add(source[1])
+     priority=min(priority,0)
+   links.append((priority,target))
   except (TypeError,ValueError):return
  if supporting_url and host(supporting_url)==root:add(supporting_url,-1)
  # Prioritize one page per requested category, then contact and FAQ pages.
@@ -156,7 +166,8 @@ def collect_pages(url,supporting_url=None,services=()):
  for raw in pages[0]['links'][:300]:
   path=raw.split('?')[0].lower().replace('_','-')
   hits={k for k in services if k in PAGE_HINTS and re.search(PAGE_HINTS[k],path)}
-  if hits-first:add(raw,0);first.update(hits)
+  if ownership and 'privacy' in path:add(raw,2)
+  elif hits-first:add(raw,0);first.update(hits)
   elif re.search(r'contact|location|faq',path):add(raw,1)
   elif hits or re.search(r'about|service',path):add(raw,2)
  # A bounded category-specific fallback for sites using JS navigation.
