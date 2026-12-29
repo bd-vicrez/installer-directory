@@ -129,6 +129,49 @@ class ClaimDatabaseTest(unittest.TestCase):
    self.assertEqual(prior,x.query('SELECT count(*) n FROM directory_notifications'))
    self.assertFalse(x.query('SELECT 1 FROM directory_claim_verifications'));self.assertFalse(x.query('SELECT 1 FROM directory_owner_grants'))
   finally:x.db.close()
+ def corrected(self,x,cid,kind='installer',action='listing_corrected'):
+  x.query("""INSERT INTO directory_review_audit(kind,record_id,actor,action,note)
+   SELECT %s,installer_id,'QA staff',%s,'Checked correction' FROM directory_claims WHERE id=%s""",(kind,action,cid))
+ def test_correction_after_a_recheck_refreshes_evidence_once_without_releasing_hold(self):
+  x=make_agent()
+  try:
+   cid,e=self.held(x);key='claim:'+cid
+   url='https://wrapstudio.test/contact-us'
+   x.query("UPDATE directory_claims SET details=%s WHERE id=%s",(Json({'applicant_update':{'evidence_url':url,'note':'Private note'}}),cid))
+   before=x.query('SELECT id,state FROM directory_notifications ORDER BY id')
+   with patch('claims.gather',return_value=e) as gather:
+    claims.run(x)
+    self.assertEqual(gather.call_args.args[0]['details'],{'applicant_update':{'evidence_url':url}})
+    self.assertEqual(gather.call_args.args[0]['email'],'')
+    self.corrected(x,cid,'listing-correction','rejected')
+    claims.run(x);self.assertEqual(gather.call_count,1)
+    self.corrected(x,cid,'listing-correction','approved')
+    # A later support reply is not an evidence review.
+    x.query("UPDATE directory_automation_cases SET updated_at=NOW(),next_check_at=NOW()+INTERVAL '6 days' WHERE task_key=%s",(key,))
+    claims.run(x);claims.run(x);self.assertEqual(gather.call_count,2)
+    self.assertEqual(gather.call_args.args[0]['details'],{'applicant_update':{'evidence_url':url}})
+    self.corrected(x,cid)
+    x.query("UPDATE directory_automation_cases SET evidence=evidence||%s WHERE task_key=%s",(Json({'callback_requested':True}),key))
+    claims.run(x);self.assertEqual(gather.call_count,2)
+   self.assertEqual(x.case(key)['state'],'staff_attention');self.assertTrue(x.case(key)['paused'])
+   self.assertEqual(before,x.query('SELECT id,state FROM directory_notifications ORDER BY id'))
+   self.assertFalse(x.query('SELECT 1 FROM directory_claim_verifications'));self.assertFalse(x.query('SELECT 1 FROM directory_owner_grants'))
+  finally:x.db.close()
+ def test_audited_correction_can_precede_due_date_but_does_not_repeat_after_outage(self):
+  x=make_agent()
+  try:
+   cid,e=self.held(x);key='claim:'+cid
+   x.query("UPDATE directory_automation_cases SET next_check_at=NOW()+INTERVAL '6 days' WHERE task_key=%s",(key,))
+   x.query("INSERT INTO directory_automation_attempts(application_id) VALUES (%s)",(key,))
+   with patch('claims.gather',side_effect=TimeoutError()) as gather:
+    claims.run(x);gather.assert_not_called()
+    self.corrected(x,cid)
+    claims.run(x);claims.run(x);self.assertEqual(gather.call_count,1)
+    self.assertNotIn('automatic_recheck',x.case(key)['evidence'])
+    x.query("UPDATE directory_action_assignments SET actor='QA staff' WHERE task_key=%s",(key,))
+    self.corrected(x,cid);claims.run(x);self.assertEqual(gather.call_count,1)
+   self.assertTrue(x.case(key)['paused'])
+  finally:x.db.close()
  def test_held_failures_are_bounded_and_keep_claim_paused(self):
   x=make_agent()
   try:

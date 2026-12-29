@@ -35,6 +35,36 @@ test("recovery permits new evidence but never overrides a human, conflicting own
     assert.equal(s.can_renew, false);
   }
 });
+test("private verification guidance is only for a current, usable proof", () => {
+  const p = {
+    ...row(),
+    paused: false,
+    automation_state: "awaiting_business_confirmation",
+    proof_id: "proof",
+    proof_eligible: true,
+    failed_delivery: false,
+    proof_expires_at: new Date(now + 1000),
+    consent_version: "listing-claim-v1",
+  };
+  const active = recovery.claimRecoveryStatus(p, now);
+  assert.equal(active.awaiting_confirmation, true);
+  assert.match(active.next_step, /Confirm shop ownership/);
+  assert.equal(active.expires_at, p.proof_expires_at);
+  assert.equal(active.missing.length, 0);
+  assert.equal(active.can_renew || active.can_requeue || active.can_callback, false);
+  for (const change of [
+    { proof_id: null }, { proof_eligible: false }, { proof_expires_at: new Date(now) },
+    { cancelled_at: new Date() }, { consumed_at: new Date() }, { paused: true },
+    { assigned_to: "staff" }, { failed_delivery: true }, { ownership_conflict: true },
+    { evidence: { callback_requested: {} } }, { consent_version: "owner-profile-v1" },
+  ]) {
+    const result = recovery.claimRecoveryStatus({ ...p, ...change }, now);
+    assert.equal(result.awaiting_confirmation, false, JSON.stringify(change));
+    assert.equal(result.expires_at, null);
+    assert.doesNotMatch(result.next_step, /Confirm shop ownership/);
+    if (change.failed_delivery) assert.equal(result.can_callback, true);
+  }
+});
 test("renewal needs an expired proof; pending valid links never resend", () => {
   const p = {
     ...row(),

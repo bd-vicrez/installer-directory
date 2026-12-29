@@ -6,13 +6,20 @@ import { requestRevision } from "@/lib/onboarding-updates";
 import { RECOVERY_SELECT, claimRecoveryStatus } from "@/lib/claim-recovery";
 export async function POST(request: Request) {
   try {
-    const token = readStatusToken((await readSmallJson(request, 1000)).token),
-      table =
-        token.kind === "application" ? "applications" : "directory_claims";
+    const token = readStatusToken((await readSmallJson(request, 1000)).token);
+    // Read the claim, proof eligibility and review state in the same snapshot.
     const row = (
-      await getPool().query(`SELECT * FROM ${table} WHERE id=$1`, [token.id])
+      await getPool().query(
+        token.kind === "claim" ? RECOVERY_SELECT + " WHERE c.id=$1" : "SELECT * FROM applications WHERE id=$1",
+        [token.id],
+      )
     ).rows[0];
     if (!row) throw new InputError("Request not found.", 404);
+    const recovery = token.kind === "claim" ? claimRecoveryStatus(row) : null;
+    const replaceProofMessage = recovery && row.reviewer === agentName &&
+      (row.automation_state === "awaiting_business_confirmation" ||
+        (row.proof_id && (recovery.callback_requested || row.automation_state === "recovery_requested"))) &&
+      ["pending", "needs_information"].includes(row.status);
     const review = token.kind==="application" && row.reviewer===agentName &&
       ["needs_information","expired"].includes(row.status) && !row.installer_id ?
       (await getPool().query(
@@ -37,7 +44,9 @@ export async function POST(request: Request) {
             ? "CLM-" + token.id.slice(0, 8).toUpperCase()
             : row.application_id,
         // A later automated review can invalidate an earlier duplicate warning.
-        public_message: steps.length && evidence?.decision?.reason === "evidence_incomplete"
+        public_message: replaceProofMessage
+          ? "Owner access and public listing corrections are reviewed separately."
+          : steps.length && evidence?.decision?.reason === "evidence_incomplete"
           ? "Check the latest review below before sending more information."
           : row.public_message,
         submitted_at: row.submitted_at,
@@ -45,18 +54,9 @@ export async function POST(request: Request) {
         kind: token.kind,
         revision: requestRevision(row),
         last_update: row.details?.applicant_update?.submitted_at || null,
-        can_update: ["pending", "needs_information"].includes(row.status) ||
-          canReopen,
-        recovery:
-          token.kind === "claim"
-            ? claimRecoveryStatus(
-                (
-                  await getPool().query(RECOVERY_SELECT + " WHERE c.id=$1", [
-                    token.id,
-                  ])
-                ).rows[0],
-              )
-            : null,
+        can_update: !recovery?.awaiting_confirmation &&
+          (["pending", "needs_information"].includes(row.status) || canReopen),
+        recovery,
         business:
           token.kind === "application"
             ? {

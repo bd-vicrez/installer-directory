@@ -43,6 +43,59 @@ async function seed() {
 test.after(async () => {
   await pool.end();
 });
+test("live proof blocks new information but preserves retries and pauses on a shop change", async () => {
+  const x = await seed();
+  const mock = {
+    "@/lib/db": { getPool: () => pool },
+    "@/lib/directory-rfq": {
+      rfqConfig: () => ({ secret: "qa-only-secret".repeat(4) }),
+      UUID: /^[0-9a-f-]{36}$/i,
+      sameOrigin: () => true,
+      withinRateLimit: async () => true,
+    },
+  };
+  const status = load("app/api/onboarding-status/route.ts", mock).POST;
+  const update = load("app/api/onboarding-update/route.ts", mock).POST;
+  const token = load("lib/onboarding.ts", mock).statusToken("claim", x.claim, new Date());
+  const request = (body) => new Request("https://example.test/", {
+    method: "POST", body: JSON.stringify(body),
+  });
+  const read = async () => {
+    const r = await status(request({ token }));
+    assert.equal(r.status, 200);
+    return r.json();
+  };
+  const key = "claim:" + x.claim;
+  await pool.query("UPDATE directory_automation_cases SET paused=true WHERE task_key=$1", [key]);
+  const initial = await read();
+  assert.equal(initial.can_update, true);
+  const body = {
+    token, revision: initial.revision, request_id: crypto.randomUUID(),
+    note: "Please review my business contact.", agreement: true,
+  };
+  assert.equal((await update(request(body))).status, 200);
+  await pool.query("UPDATE directory_automation_cases SET paused=false WHERE task_key=$1", [key]);
+  const active = await read();
+  assert.equal(active.can_update, false);
+  assert.equal(active.recovery.awaiting_confirmation, true);
+  assert.match(active.recovery.next_step, /Confirm shop ownership/);
+  assert.ok(active.recovery.expires_at);
+  assert.ok(!JSON.stringify(active).includes(x.proof));
+  assert.ok(!JSON.stringify(active).includes("owner@shop.test"));
+  assert.equal((await update(request(body))).status, 200);
+  const edit = { ...body, revision: active.revision, request_id: crypto.randomUUID() };
+  assert.equal((await update(request(edit))).status, 409);
+  assert.equal((await pool.query(
+    "SELECT count(*)::int n FROM directory_onboarding_updates WHERE record_id=$1", [x.claim],
+  )).rows[0].n, 1);
+  assert.equal((await lib.verifyClaim(pool, x.proof, false)).verified, false);
+  await pool.query("UPDATE installers SET phone='9805558888' WHERE id=$1", [x.shop]);
+  const changed = await read();
+  assert.equal(changed.recovery.awaiting_confirmation, false);
+  assert.equal(changed.recovery.expires_at, null);
+  assert.equal(changed.can_update, true);
+  assert.equal((await update(request(edit))).status, 200);
+});
 test("real SQL: inspection, confirmation, replay and concurrent confirmation produce one audited grant", async () => {
   const x = await seed();
   assert.equal((await lib.verifyClaim(pool, x.proof, false)).verified, false);

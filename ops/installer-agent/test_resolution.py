@@ -88,3 +88,19 @@ class ResolutionTests(unittest.TestCase):
    with patch.dict(obj,changes):self.assertIsNone(resolution.matched_reply(r,t,u,[x]))
   x['plain_body']='https://evil.test/tires https://shop.test/services?token=foo https://shop.test/admin/tires'
   self.assertNotIn('service_page',resolution.matched_reply(r,t,u,[x]))
+ def test_web_followup_requires_claim_in_ticket_and_latest_public_requester_email(self):
+  r={'ref':'CLM-ABCD1234','kind':'claim','submitted_at':'2026-11-01T15:10:00Z','email':'a@shop.test'}
+  t={'id':4,'description':'Follow-up for clm-abcd1234','recipient':resolution.SUPPORT,'via':{'channel':'web'},'requester_id':9}
+  u={'id':9,'email':'A@SHOP.TEST','role':'end-user'}
+  x={'id':14,'created_at':'2026-11-10T01:23:00Z','public':True,'author_id':9,'plain_body':'Update CLM-ABCD1234 https://shop.test/wraps','via':{'channel':'email'}}
+  self.assertEqual(resolution.matched_reply(r,t,u,[x]),{'ticket':4,'comment':14,'at':x['created_at']})
+  for obj,changes in [(t,{'recipient':'other@vicrez.com'}),(t,{'via':{'channel':'api'}}),(t,{'description':''}),
+    (t,{'subject':'APP-100001'}),(u,{'email':'other@shop.test'}),(u,{'suspended':True}),
+    (x,{'via':{'channel':'web'}}),(x,{'public':False}),(x,{'author_id':3}),(x,{'created_at':'2025-01-01T00:00:00Z'}),
+    (x,{'plain_body':'Any update?'}),(x,{'plain_body':'CLM-ABCD1234 CLM-ABCD9999'})]:
+   with self.subTest(changes=changes),patch.dict(obj,changes):
+    self.assertIsNone(resolution.matched_reply(r,t,u,[x]))
+  self.assertIsNone(resolution.matched_reply(r,t,u,[{**x,'id':15,'plain_body':'No reference'},x]))
+  self.assertIsNone(resolution.matched_reply({**r,'ref':'APP-100001','kind':'application'},
+    {**t,'description':'APP-100001'},u,[{**x,'plain_body':'APP-100001'}]))
+  self.assertIsNotNone(resolution.matched_reply(r,{**t,'via':{'channel':'email'}},u,[{**x,'plain_body':'Any update?'}]))
